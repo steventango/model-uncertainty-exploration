@@ -392,6 +392,43 @@ classic_plan_every_cheap_model_long_variants = Experiment(
     ),
 )
 
+# Jumpstart (Minari offline data prefills the buffer, update before step 0) vs
+# from scratch on HalfCheetah-v5 (MJX), x sample/mean model env. 5 seeds per
+# task (fits the 3h queue), two seed shards per arm -> 10 seeds per arm.
+minari_jumpstart = Experiment(
+    name="minari_jumpstart",
+    configs=tuple(
+        RunConfig(
+            env="HalfCheetah-v5",
+            alpha=0.0,
+            beta=1.0,
+            mode=mode,
+            bonus="eig",
+            label=f"{arm}_{mode}",
+            overrides=(
+                ("seed", seed),
+                ("max_steps", 100_000),
+                ("clip_obs_to_data", True),
+                *(
+                    (("offline_dataset", "mujoco/halfcheetah/medium-v0"),)
+                    if arm == "jumpstart"
+                    else ()
+                ),
+            ),
+        )
+        for arm, mode, seed in product(
+            ("jumpstart", "scratch"), ("sample", "mean"), (0, 5)
+        )
+    ),
+    num_seeds=5,
+    time_limit="3:00:00",
+    mem_per_cpu="64G",
+    description=(
+        "HalfCheetah-v5 100k steps: Minari medium-v0 jumpstart vs scratch x "
+        "sample/mean model env; eig explore-only; 2 shards x 5 seeds"
+    ),
+)
+
 EXPERIMENTS: dict[str, Experiment] = {
     exp.name: exp
     for exp in (
@@ -409,5 +446,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         classic_plan_every_cheap_ppo_ent,
         classic_plan_every_cheap_model_long,
         classic_plan_every_cheap_model_long_variants,
+        minari_jumpstart,
     )
 }
