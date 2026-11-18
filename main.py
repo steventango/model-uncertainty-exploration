@@ -20,6 +20,7 @@ from config import Args, model_config_dict, ppo_config_dict
 from data import collate_rollout
 from environments import BRAX_BACKENDS, BRAX_ENVS, make_state_reconstruction_wrapper
 from environments.bsuite.deep_sea import DeepSea
+from environments.gymnasium_mjx import GYMNASIUM_MJX_ENVS, make_gymnasium_mjx_env
 from logger import ExperimentLogger, log_eval, log_time
 from model_env import ModelEnvironment
 from models.base import head_out_features
@@ -245,10 +246,15 @@ def main(args: Args):
         discrete_obs = False
 
     else:
-        is_brax = args.env in BRAX_ENVS
-        if is_brax:
+        # Brax and Gymnasium-on-MJX envs share one path: physics state not
+        # reconstructible from obs, validation data from rollout transitions.
+        is_brax = args.env in BRAX_ENVS or args.env in GYMNASIUM_MJX_ENVS
+        if args.env in BRAX_ENVS:
             backend = BRAX_BACKENDS.get(args.env, "positional")
             base_env = BraxGymnaxWrapper(args.env, backend=backend)
+            single_env_params = base_env.default_params
+        elif args.env in GYMNASIUM_MJX_ENVS:
+            base_env = make_gymnasium_mjx_env(args.env)
             single_env_params = base_env.default_params
         elif args.env.startswith("DeepSea-"):
             base_env = DeepSea(int(args.env.split("-")[1]))
