@@ -88,3 +88,59 @@ def load_offline_transitions(
     )
 
     return transitions, action_space, observation_space, max_ep_len
+
+
+def load_minari_transitions(dataset_id: str) -> tuple:
+    """Load a Box-observation Minari dataset as flat transitions.
+
+    Unlike :func:`load_offline_transitions` (plant data, one obs column), this
+    keeps the full observation, so the transitions can prefill the replay buffer
+    of an online run in the env the dataset was collected in.
+
+    Returns:
+        transitions: :class:`ppo.Transition` with leaves of shape ``(N, ...)``;
+            ``obs``/``raw_obs``, ``action``/``raw_action``, ``reward``/``raw_reward``,
+            ``terminated``, ``truncated`` and ``info["final_observation"]`` are filled.
+        observation_space, action_space: the dataset's gymnasium spaces.
+        behaviour_return: mean undiscounted episode return of the dataset.
+    """
+    dataset = minari.load_dataset(dataset_id, download=True)
+    obss, next_obss, actions, rewards, terms, truncs, returns = ([] for _ in range(7))
+    for ep in dataset.iterate_episodes():
+        if len(ep.rewards) == 0:
+            continue
+        ep_obs = np.asarray(ep.observations, dtype=np.float32)  # (T+1, obs_dim)
+        obss.append(ep_obs[:-1])
+        next_obss.append(ep_obs[1:])
+        actions.append(
+            np.asarray(ep.actions, dtype=np.float32).reshape(len(ep_obs) - 1, -1)
+        )
+        rewards.append(np.asarray(ep.rewards, dtype=np.float32))
+        terms.append(np.asarray(ep.terminations, dtype=bool))
+        truncs.append(np.asarray(ep.truncations, dtype=bool))
+        returns.append(float(np.sum(ep.rewards)))
+
+    obs = jnp.asarray(np.concatenate(obss))
+    action = jnp.asarray(np.concatenate(actions))
+    reward = jnp.asarray(np.concatenate(rewards))
+    zeros = jnp.zeros(obs.shape[0])
+    transitions = Transition(
+        terminated=jnp.asarray(np.concatenate(terms)),
+        truncated=jnp.asarray(np.concatenate(truncs)),
+        action=action,
+        value=zeros,
+        next_value=zeros,
+        reward=reward,
+        log_prob=zeros,
+        obs=obs,
+        info={"final_observation": jnp.asarray(np.concatenate(next_obss))},
+        raw_obs=obs,
+        raw_action=action,
+        raw_reward=reward,
+    )
+    return (
+        transitions,
+        dataset.observation_space,
+        dataset.action_space,
+        float(np.mean(returns)),
+    )

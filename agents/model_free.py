@@ -88,10 +88,10 @@ class ModelFreeAgent:
         t0 = time.perf_counter()
         losses = self._train(agent_state.policy, experience.latest, key)
         jax.block_until_ready(losses)
-        log_time(self.loggers, f"time/{self.solver}_train_s", t0, experience.size)
+        log_time(self.loggers, f"time/{self.solver}_train_s", t0, experience.step)
         for b, logger in enumerate(self.loggers):
             for name, loss in seed_slice(losses, b).items():
-                logger.log_scalar(f"{self.solver}/{name}", float(loss), experience.size)
+                logger.log_scalar(f"{self.solver}/{name}", float(loss), experience.step)
         return agent_state
 
     def save(self, agent_state: ModelFreeState, seed_dir: str, b: int) -> None:

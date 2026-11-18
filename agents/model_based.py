@@ -22,6 +22,7 @@ from logger import ExperimentLogger, log_time, log_validation
 from model_env import (
     ModelEnvironment,
     ResetSource,
+    data_obs_bounds,
     reset_weights,
 )
 from models import make_batched_model, make_batched_rngs, make_batched_train_model
@@ -79,6 +80,7 @@ class ModelBasedAgent:
         loggers: list[ExperimentLogger],
         solver: str,
         rnd_config: RNDConfig | None = None,
+        clip_obs_to_data: bool = False,
         val_data: ValData | None = None,
         debug: tuple[Env, str, str] | None = None,  # base_env, env name, seed-0 dir
     ):
@@ -97,6 +99,7 @@ class ModelBasedAgent:
         self.loggers = loggers
         self.solver = solver
         self.rnd_config = rnd_config
+        self.clip_obs_to_data = clip_obs_to_data
         self.val_data = val_data
         self.debug = debug
         self._train_model = make_batched_train_model(
@@ -158,7 +161,7 @@ class ModelBasedAgent:
         self, agent_state: ModelBasedState, experience: Experience, key: jax.Array
     ) -> ModelBasedState:
         val_keys, plot_seed, unc_seed, ts_seed, train_seed, rnd_key = vsplit(key, 6)
-        step = experience.size
+        step = experience.step
 
         t0 = time.perf_counter()
         history = self._train_model(
@@ -251,6 +254,17 @@ class ModelBasedAgent:
             )
             params = params.replace(
                 init_obs=experience.buffer.obs, init_weights=weights
+            )
+        if self.clip_obs_to_data:
+            # Range of the states and next states stored so far.
+            size = jnp.asarray(experience.size)
+            low, high = data_obs_bounds(experience.buffer.obs, size)
+            next_low, next_high = data_obs_bounds(
+                experience.buffer.info["final_observation"], size
+            )
+            params = params.replace(
+                obs_low=jnp.minimum(low, next_low),
+                obs_high=jnp.maximum(high, next_high),
             )
         t0 = time.perf_counter()
         out = self._train_ppo(train_states, params, vsplit(train_seed, num_configs).T)

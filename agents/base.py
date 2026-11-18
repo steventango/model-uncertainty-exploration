@@ -29,6 +29,9 @@ class Experience(NamedTuple):
     size: int
     latest: Transition | None  # (B, T, E, ...) from the latest rollout; None offline
     rollout: int
+    # Real-env steps so far, the logging x-axis. Equals `size` unless the buffer
+    # was prefilled with an offline dataset (--offline-dataset).
+    step: int
 
 
 class Agent[S](Protocol):

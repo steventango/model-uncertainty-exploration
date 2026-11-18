@@ -116,9 +116,15 @@ class Args:
     eval_every: int | None = None
     checkpoint_every: int | None = None
     uncertainty_threshold: float | None = None
+    # Clip imagined observations to the per-dim range of the replay buffer.
+    clip_obs_to_data: bool = False
     max_steps: int | None = None
     offline: bool = False
     dataset: str = "plant-data/visu-v27"
+    # Minari dataset collected in --env (e.g. mujoco/halfcheetah/medium-v0) that
+    # prefills the replay buffer: the agent updates on it before the first
+    # real-env rollout, then keeps it alongside the online data.
+    offline_dataset: str | None = None
     debug: bool = False
     log_dir: str | None = None
     label: str = ""
@@ -129,6 +135,16 @@ class Args:
     def __post_init__(self):
         if self.model_free and self.offline:
             raise ValueError("--model-free needs an online env")
+        if self.offline_dataset is not None:
+            if self.offline:
+                raise ValueError("--offline-dataset jumpstarts an online run")
+            if self.model_free:
+                raise ValueError("--offline-dataset needs a model-based agent")
+            if self.model.name != "enn":
+                raise ValueError(
+                    "--offline-dataset needs --model enn (BLR places one RBF "
+                    "center per stored datapoint)"
+                )
         if self.model_free and self.explore_bonus == "rnd":
             raise ValueError("--explore-bonus rnd is a model-env bonus")
         if getattr(self.model, "head", None) == "categorical":
