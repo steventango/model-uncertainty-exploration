@@ -9,7 +9,6 @@ from slurm.queue import active_task_ids
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
-SBATCH_SCRIPT = SCRIPT_DIR / "run.sbatch"
 CONFIG_NAME = "config.json"
 
 CLASSIC_ENVS = (
@@ -42,7 +41,9 @@ class Experiment:
     num_seeds: int = 30
     description: str = ""
     time_limit: str = "3:00:00"
-    mem_per_cpu: str = "32G"
+    # None: use the cluster's default from [tool.cluv.clusters.*.sbatch_args]. Setting it
+    # passes --mem-per-cpu on every cluster, so Trillium (no memory requests) rejects the job.
+    mem_per_cpu: str | None = None
 
     @property
     def num_tasks(self) -> int:
@@ -103,7 +104,7 @@ def job_names(exp: Experiment) -> set[str]:
 
 
 def active_task_ids_for_experiment(
-    exp: Experiment, *, user: str | None = None
+    exp: Experiment
 ) -> set[int]:
     active: set[int] = set()
     # Union the active task IDs across every label-derived job name. This is correct
@@ -111,7 +112,7 @@ def active_task_ids_for_experiment(
     # exactly one label), so the per-job-name sets are disjoint — the union can never
     # conflate one label's active task with another's.
     for name in job_names(exp):
-        active |= active_task_ids(name, user=user)
+        active |= active_task_ids("cluv-", name)
     return active
 
 
@@ -119,9 +120,8 @@ def tasks_to_submit(
     exp: Experiment,
     *,
     skip_active: bool = True,
-    user: str | None = None,
 ) -> tuple[list[int], int, int]:
-    active = active_task_ids_for_experiment(exp, user=user) if skip_active else set()
+    active = active_task_ids_for_experiment(exp) if skip_active else set()
     complete = 0
     in_progress = 0
     to_submit: list[int] = []

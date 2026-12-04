@@ -1,4 +1,4 @@
-"""CLI for Vulcan SLURM experiment grids.
+"""CLI for SLURM experiment grids.
 
 Usage (from repo root):
   python -m slurm list
@@ -10,16 +10,16 @@ Set SLURM_ACCOUNT or pass --account for sbatch.
 
 import argparse
 import os
+import signal
 import subprocess
 import sys
+import threading
 from collections import defaultdict
-from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from slurm.experiments import EXPERIMENTS
 from slurm.grid import (
     REPO_ROOT,
-    SBATCH_SCRIPT,
-    SCRIPT_DIR,
     Experiment,
     job_name,
     tasks_to_submit,
@@ -27,23 +27,26 @@ from slurm.grid import (
 from slurm.queue import array_spec
 
 
-def _sbatch_args(
+def _submission_command(
     exp: Experiment,
     label: str,
     to_submit: list[int],
-    account: str | None,
+    cluster: str = "first"
 ) -> list[str]:
     name = job_name(exp, label)
     args = [
+        "cluv",
+        "submit",
+        cluster,
         f"--job-name={name}",
         f"--time={exp.time_limit}",
-        f"--mem-per-cpu={exp.mem_per_cpu}",
-        f"--export=ALL,REPO_ROOT={REPO_ROOT},EXPERIMENT={exp.name}",
+        *([f"--mem-per-cpu={exp.mem_per_cpu}"] if exp.mem_per_cpu else []),
         f"--array={array_spec(to_submit)}",
-        str(SBATCH_SCRIPT),
+        "--parsable",
+        "--no-fetch-results",
+        "--", #separate sbatch args from experiment args
+        exp.name,
     ]
-    if account:
-        args.insert(1, f"--account={account}")
     return args
 
 
@@ -65,7 +68,7 @@ def _cmd_submit(args: argparse.Namespace, experiments: dict[str, Experiment]) ->
 
     if not (REPO_ROOT / ".venv").is_dir():
         print(
-            f"No .venv in {REPO_ROOT} — run {SCRIPT_DIR / 'setup.sh'}", file=sys.stderr
+            f"No .venv in {REPO_ROOT} — run cluv sync locally", file=sys.stderr
         )
         return 1
 
@@ -82,38 +85,81 @@ def _cmd_submit(args: argparse.Namespace, experiments: dict[str, Experiment]) ->
             f"To submit: {len(to_submit)}"
         )
         for label, task_ids in sorted(by_label.items()):
-            sbatch_args = _sbatch_args(exp, label, task_ids, args.account)
+            submission_command = _submission_command(exp, label, task_ids, args.cluster)
             label_note = f" (label={label!r})" if label else ""
-            print(f"Would run{label_note}: sbatch {' '.join(sbatch_args)}")
+            print(f"Would run{label_note}: {' '.join(submission_command)}")
         return 0
 
     if not to_submit:
         print("Nothing to submit (all tasks complete or already queued/running).")
         return 0
 
-    scratch = Path("/scratch") / os.environ.get("USER", "") / "logs" / "mue"
-    for label, task_ids in sorted(by_label.items()):
-        name = job_name(exp, label)
-        (scratch / name).mkdir(parents=True, exist_ok=True)
-        sbatch_args = _sbatch_args(exp, label, task_ids, args.account)
-        result = subprocess.run(
-            ["sbatch", *sbatch_args], capture_output=True, text=True, check=True
+    # One `cluv submit` per label group, all started at once: each one blocks until its array
+    # starts running on some cluster. If one fails, the others almost certainly will too, so
+    # stop them all and exit.
+    procs: list[subprocess.Popen] = []
+    stopping = threading.Event()
+
+    def submit(label: str, task_ids: list[int]) -> tuple[int, str, str]:
+        if stopping.is_set():
+            return 1, "", "not started: another submission failed"
+        command = _submission_command(exp, label, task_ids, args.cluster)
+        # Own process group, so stopping it also stops cluv's children (e.g. ssh).
+        proc = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
         )
-        job_id = result.stdout.split()[-1]
-        label_note = f", label={label!r}" if label else ""
-        print(
-            f"Submitted {name} array job {job_id} "
-            f"({len(task_ids)} tasks, 1 full L40S x {exp.time_limit} "
-            f"/ {exp.mem_per_cpu} each{label_note})"
-        )
-        print(f"Monitor: squeue -u $USER -j {job_id}")
-        print(f"Logs:    /scratch/$USER/logs/mue/{name}/{job_id}_*.out")
+        procs.append(proc)
+        stdout, stderr = proc.communicate()
+        return proc.returncode, stdout, stderr
+
+    print(f"Submitting {len(by_label)} array job(s); each returns once it starts running.")
+    #run all of the `cluv submit`s in parallel
+    with ThreadPoolExecutor(max_workers=len(by_label)) as pool:
+        futures = {
+            pool.submit(submit, label, task_ids): (label, task_ids)
+            for label, task_ids in sorted(by_label.items())
+        }
+        for future in as_completed(futures):
+            label, task_ids = futures[future]
+            name = job_name(exp, label)
+            returncode, stdout, stderr = future.result()
+            #if cluv returns an error, kill all of the ongoing submissions
+            if returncode != 0:
+                stopping.set()
+                for proc in procs:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                print(
+                    f"cluv submit failed for {name}; stopped the other submissions.\n"
+                    f"{stderr}{stdout}\n"
+                    "Arrays a stopped submission had already queued may still be "
+                    "queued: check `cluv status`.",
+                    file=sys.stderr,
+                )
+                return 1
+            #parse the jobID and cluster for monitoring and logs hints. Happens for each submitted job
+            # --parsable prints "<cluster>:<job_id>" for `first`, just "<job_id>" otherwise.
+            cluster, _, job_id = stdout.strip().rpartition(":")
+            cluster = cluster or args.cluster
+            label_note = f", label={label!r}" if label else ""
+            print(
+                f"Submitted {name} array job {job_id} "
+                f"({len(task_ids)} tasks, 1 full GPU on {cluster} x {exp.time_limit} "
+                f"/ {exp.mem_per_cpu or 'default'} memory per CPU each{label_note})"
+            )
+            print(f"Monitor: ssh {cluster} squeue --me -j {job_id}")
+            # cluv prefixes job names with "cluv-"; %x in the log path is the job name.
+            print(f"Logs:    runs/slurm/cluv-{name}_{job_id}_*.out on {cluster}")
     return 0
 
 
 def main() -> int:
     names = sorted(EXPERIMENTS)
-    parser = argparse.ArgumentParser(description="Vulcan SLURM experiment grids.")
+    parser = argparse.ArgumentParser(description="SLURM experiment grids.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("list", help="list registered experiments").set_defaults(
@@ -129,6 +175,10 @@ def main() -> int:
         default=os.environ.get("SLURM_ACCOUNT"),
         help="SLURM account (default: $SLURM_ACCOUNT)",
     )
+    submit.add_argument(
+        "--cluster", default="first",
+        help="cluster to submit experiments to (default: first)"
+        )
     submit.set_defaults(func=lambda args: _cmd_submit(args, EXPERIMENTS))
 
     args = parser.parse_args()

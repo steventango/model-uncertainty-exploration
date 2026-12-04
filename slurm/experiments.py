@@ -14,6 +14,7 @@ classic_grid = Experiment(
     description="std bonus; exploit / explore / both x mean / sample",
 )
 
+
 eig_a0b1 = Experiment(
     name="eig_a0b1",
     configs=tuple(
@@ -392,6 +393,45 @@ classic_plan_every_cheap_model_long_variants = Experiment(
     ),
 )
 
+#test experiment for launcher equivalence
+small_experiment = Experiment(
+    name="small_experiment",
+    configs=(
+        *sweep(
+            env=("Pendulum-v1", "CartPole-v1"),
+            alpha=0.0,
+            beta=1.0,
+            mode="sample",
+            bonus="eig",
+            label="ln_off",
+            steps_per_rollout=1,
+            max_steps=10,
+            model__update_steps=100,
+            ppo__total_timesteps=2e5,
+        ),
+        *sweep(
+            env=("Pendulum-v1", "CartPole-v1"),
+            alpha=0.0,
+            beta=1.0,
+            mode="sample",
+            bonus="eig",
+            label="ln_on",
+            steps_per_rollout=1,
+            max_steps=10,
+            model__update_steps=100,
+            ppo__total_timesteps=2e5,
+            ppo__use_layer_norm=True,
+        ),
+    ),
+    num_seeds=3,
+    time_limit="1:00:00",
+    mem_per_cpu="16G",
+    description=(
+        "launcher check; plan every step, 10 real steps, ENN 100 updates, "
+        "PPO 2e5 timesteps; continuous + discrete env, 2 label groups"
+    ),
+)
+
 EXPERIMENTS: dict[str, Experiment] = {
     exp.name: exp
     for exp in (
@@ -409,5 +449,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         classic_plan_every_cheap_ppo_ent,
         classic_plan_every_cheap_model_long,
         classic_plan_every_cheap_model_long_variants,
+        small_experiment,
     )
 }

@@ -1,38 +1,52 @@
 #!/bin/bash
-#SBATCH --time=3:00:00
-#SBATCH --nodes=1
-#SBATCH --ntasks=1
-#SBATCH --cpus-per-task=1
-#SBATCH --mem-per-cpu=32G
-#SBATCH --gres=gpu:l40s:1
-#SBATCH --output=/scratch/%u/logs/mue/%x/%j_%a.out
-#SBATCH --error=/scratch/%u/logs/mue/%x/%j_%a.err
+# One array task of an experiment grid. Submit via `python -m slurm submit EXP`
+# (which calls `cluv submit`), not by hand.
+# sbatch options come from [tool.cluv.sbatch_args] in pyproject.toml (all clusters,
+# with per-cluster overrides) and from per-experiment flags in slurm/__main__.py.
+# Job environment variables (threads, XLA, UV_OFFLINE) come from [tool.cluv.env].
 
 set -euo pipefail
 
-REPO_ROOT="${REPO_ROOT:-${SLURM_SUBMIT_DIR}}"
-EXPERIMENT="${EXPERIMENT:?EXPERIMENT not set — submit via python -m slurm submit}"
-cd "$REPO_ROOT"
+EXPERIMENT="${1:-${EXPERIMENT:-}}"
+: "${EXPERIMENT:?usage: run.sbatch EXPERIMENT (submit via python -m slurm submit)}"
+task_id="${SLURM_ARRAY_TASK_ID:?SLURM_ARRAY_TASK_ID not set}"
 
-mkdir -p "/scratch/${USER}/logs/mue/${SLURM_JOB_NAME}"
 
-module load python/3.13 cuda/12
+# cluv's project checkout on this cluster (sbatch runs from it).
+project_root="$SLURM_SUBMIT_DIR"
+project_name="$(basename "$project_root")"
+workdir="${SLURM_TMPDIR:?SLURM_TMPDIR not set}/$project_name"
 
-if [[ ! -d .venv ]]; then
-    echo "Missing .venv in $REPO_ROOT — run slurm/setup.sh first."
+# Results go through the project's `runs` symlink, which cluv points at results_path on
+# $SCRATCH. Refuse to run without it rather than writing results to $HOME or $SLURM_TMPDIR.
+if [[ ! -L "$project_root/runs" ]]; then
+    echo "No runs symlink in $project_root; check results_symlink in pyproject.toml and run cluv sync."
+    exit 1
+fi
+if [[ ! -d "$project_root/.venv" ]]; then
+    echo "Missing .venv in $project_root; run cluv sync first."
     exit 1
 fi
 
-VENV="${REPO_ROOT}/.venv/bin/python"
+# Run from a private clone at the submitted commit, so later `cluv sync` calls can't change
+# the code or virtualenv before a submitted job runs
+# cluv sets GIT_COMMIT to the commit it synced to the cluster before submitting.
+: "${GIT_COMMIT:?GIT_COMMIT not set; submit with cluv}"
+echo "Cloning $project_root at $GIT_COMMIT into $workdir"
+git clone --quiet "$project_root" "$workdir"
+git -C "$workdir" checkout --quiet --detach "$GIT_COMMIT"
+# Copy the virtualenv (compute nodes may be offline), then make it match the lockfile.
+cp -r "$project_root/.venv" "$workdir/.venv"
+uv sync --frozen --directory "$workdir"
+# runs/ is gitignored, so the clone lacks it; point it at the shared results dir.
+ln -s "$(readlink -f "$project_root/runs")" "$workdir/runs"
 
-export MPLBACKEND=Agg
-export OMP_NUM_THREADS=1
-export OPENBLAS_NUM_THREADS=1
-export MKL_NUM_THREADS=1
-export XLA_FLAGS="--xla_gpu_deterministic_ops=true --xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"
-export XLA_PYTHON_CLIENT_MEM_FRACTION=0.9
+export XLA_FLAGS="--xla_gpu_deterministic_ops=true --xla_cpu_multi_thread_eigen=false"
 
-task_id="${SLURM_ARRAY_TASK_ID:?SLURM_ARRAY_TASK_ID not set}"
+
+
+cd "$workdir"
+VENV="$workdir/.venv/bin/python"
 eval "$("$VENV" -m slurm.prepare_task "$EXPERIMENT" "$task_id")"
-echo "experiment=${EXPERIMENT} task=${task_id}: ${MAIN_ARGS}"
+echo "experiment=${EXPERIMENT} task=${task_id} commit=${GIT_COMMIT}: ${MAIN_ARGS}"
 exec "$VENV" ${MAIN_ARGS}

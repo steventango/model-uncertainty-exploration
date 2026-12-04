@@ -1,8 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 
-ROOT="vulcan:/home/stang5/scratch/model-uncertainty-exploration/runs"
-
 EXPS=(
   classic_plan_every
   classic_plan_every_fast
@@ -14,11 +12,12 @@ EXPS=(
   classic_plan_every_cheap_model_long
 )
 
-for exp in "${EXPS[@]}"; do
-  rsync -avz --progress "${ROOT}/${exp}" runs/
-  # uv run python scripts/plot_learning_curves.py --root "runs/${exp}" \
-  #   || echo "plot skipped for ${exp} (no scalar data yet)"
-done
+
+
+if [ ! cluv sync ]; then #syncing failed
+    echo "cluv syncing failed. exiting sync"
+    exit 1
+fi
 
 ROOTS=()
 for exp in "${EXPS[@]}"; do
