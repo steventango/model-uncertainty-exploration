@@ -53,14 +53,14 @@ markers = [
 job_script_path = "slurm/run.sbatch"
 
 # Where to store job results by default.
-results_path = "$SCRATCH/model-uncertainty-exploration/runs"
+results_path = "$SCRATCH/cluv-test2/runs"
 
 # On clusters, Cluv creates a symlink (a shortcut) in your project folder to the results_path dir.
 # This makes it easier to keep your project in $HOME and to see the results which are on $SCRATCH.
 results_symlink = "runs"
 
 ## The path where the project should be replicated on remote clusters.
-project_dir = "$HOME/model-uncertainty-exploration"
+project_dir = "$HOME/cluv-test/model-uncertainty-exploration"
 
 ## Where to read the data from when synchronizing data to all clusters.
 # data_source = "<cluster>:<dataset_path_on_the_cluster>"
@@ -83,7 +83,7 @@ XLA_PYTHON_CLIENT_MEM_FRACTION = "0.9"
 [tool.cluv.local]
 # Settings (environment variables) applied when using cluv on a local machine (not on a Slurm cluster).
 # `cluv sync` will put results in this local folder when
-env = { SCRATCH = "$HOME/Desktop/" }
+env = { SCRATCH = "$HOME/scratch/cluv-test-local" }
 
 [tool.cluv.sbatch_args]
 # sbatch flags applied on all clusters. CLI-supplied flags take precedence.
