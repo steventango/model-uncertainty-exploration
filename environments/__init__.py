@@ -1,6 +1,6 @@
 import jax.numpy as jnp
 
-import noisy_mountain_car  # noqa: F401  (registers NoisyMountainCar-v0 with gymnax)
+import noisy_mountain_car
 from wrappers import StateReconstructionWrapper
 
 
@@ -39,9 +39,9 @@ class MountainCarWrapper(StateReconstructionWrapper):
 
 class NoisyMountainCarWrapper(StateReconstructionWrapper):
     def get_state(self, obs, last_action, time, next_obs=None, params=None):
-        from noisy_mountain_car import EnvState
-
-        return EnvState(position=obs[0], velocity=obs[1], time=time, noise=obs[2])
+        return noisy_mountain_car.EnvState(
+            position=obs[0], velocity=obs[1], time=time, noise=obs[2]
+        )
 
     def get_reward(self, state, action, next_state, terminated, params):
         return jnp.array(-1.0)
