@@ -6,7 +6,6 @@ import json
 import os
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
-from functools import lru_cache
 from pathlib import Path
 
 import jax
@@ -28,13 +27,15 @@ _jax_rng = jax.random.key(42)
 
 
 @functools.lru_cache(maxsize=16)
-def _jax_mean_boot_fn(n_boot: int):
+def _jax_mean_boot_fn(n_boot: int, *, use_nanmean: bool = False):
     """Return a JIT-compiled (n_boot, n_seeds) → (n_boot,) mean-bootstrap fn."""
 
     @jax.jit
     def _fn(data: jax.Array, key: jax.Array) -> jax.Array:
         n = data.shape[0]
         idx = jax.random.randint(key, (n_boot, n), 0, n)
+        if use_nanmean:
+            return jnp.nanmean(data[idx], axis=1)  # (n_boot,)
         return data[idx].mean(axis=1)  # (n_boot,)
 
     return _fn
@@ -52,13 +53,14 @@ def _jax_bootstrap(*args, **kwargs):
     units = kwargs.get("units", None)
 
     # Only accelerate the common mean/nanmean case (seaborn lineplot default).
-    _is_mean = func in ("mean", "nanmean") or func is np.mean or func is np.nanmean
+    _is_nanmean = func == "nanmean" or func is np.nanmean
+    _is_mean = func == "mean" or func is np.mean or _is_nanmean
     if units is not None or not _is_mean:
         return _original_bootstrap(*args, **kwargs)
 
     data = jnp.asarray(args[0], dtype=jnp.float32)
     _jax_rng, key = jax.random.split(_jax_rng)
-    return np.asarray(_jax_mean_boot_fn(n_boot)(data, key))
+    return np.asarray(_jax_mean_boot_fn(n_boot, use_nanmean=_is_nanmean)(data, key))
 
 
 # Patch both the module attribute and the reference inside seaborn._statistics.
@@ -80,9 +82,6 @@ ENVS = [
     "CartPole-v1",
     "Acrobot-v1",
 ]
-
-# Custom envs that share episode length with a gymnax env.
-GYMNAX_EPISODE_ENV = {"NoisyMountainCar-v0": "MountainCar-v0"}
 
 EXPLORE_POLICY = {
     "a1p0_b0p0": "exploit",
@@ -139,8 +138,8 @@ PLOTS: dict[str, PlotConfig] = {
         "ylabel": "Uncertainty",
         "yscale": "log",
     },
-    "time/model_train": {
-        "value_col": "model_train",
+    "time/model_train_s": {
+        "value_col": "model_train_s",
         "ylabel": "Model Train Time (s)",
         "yscale": "log",
     },
@@ -154,26 +153,6 @@ PLOTS: dict[str, PlotConfig] = {
         "ylabel": "Length Scale",
     },
 }
-
-
-@lru_cache
-def _env_steps_per_iteration(env_name: str) -> int:
-    """Env steps collected per outer iteration (matches main.py rollout config)."""
-    import gymnax
-
-    _, env_params = gymnax.make(GYMNAX_EPISODE_ENV.get(env_name, env_name))
-    return env_params.max_steps_in_episode // 10
-
-
-def _rescale_iteration_to_env_steps(df: pd.DataFrame) -> pd.DataFrame:
-    """Map validation iteration index to cumulative env steps in the dataset."""
-    parts = []
-    for env, group in df.groupby("env", sort=False):
-        group = group.copy()
-        steps = _env_steps_per_iteration(str(env))
-        group["dataset_size"] = (group["dataset_size"] + 1) * steps
-        parts.append(group)
-    return pd.concat(parts, ignore_index=True)
 
 
 def _load_col_for_cfg(plot_cfg: PlotConfig) -> str:
@@ -556,7 +535,6 @@ def plot_learning_curves(
 
 def print_summary(
     df: pd.DataFrame,
-    skipped: list[str],
     *,
     tag: str,
     value_col: str,
@@ -569,6 +547,8 @@ def print_summary(
     print(f"\nLoaded {tag} data:")
     print(counts.to_string(index=False))
 
+
+def print_skipped(skipped: list[str]) -> None:
     if skipped:
         print(f"\nSkipped {len(skipped)} run(s):")
         for line in skipped:
@@ -628,7 +608,7 @@ def main() -> None:
         default="none",
         help=(
             "Per-run smoothing before aggregating across seeds "
-            "(default: ema; causal, no centered windows)"
+            "(default: none; causal, no centered windows)"
         ),
     )
     parser.add_argument(
@@ -638,7 +618,7 @@ def main() -> None:
         metavar="N",
         help=(
             "Smoothing window in eval points per run; "
-            f"default uses {DEFAULT_SMOOTH_WINDOW_FRAC:.0%} of each curve "
+            f"default uses {int(DEFAULT_SMOOTH_WINDOW_FRAC * 100)}%% of each curve "
             f"(minimum {MIN_SMOOTH_WINDOW})"
         ),
     )
@@ -670,14 +650,16 @@ def main() -> None:
             root_list = ", ".join(str(spec) for spec in args.root)
             print(f"warning: no {tag} data found under [{root_list}]; skipping")
             continue
-        print_summary(df, skipped, tag=tag, value_col=load_col)
+        print_summary(df, tag=tag, value_col=load_col)
         metric_dfs[tag] = df
         metric_ylabels[tag] = plot_cfg["ylabel"]
+    print_skipped(skipped)
 
     if not metric_dfs:
+        root_list = ", ".join(str(path) for path in args.root)
         raise RuntimeError(
             f"none of the requested metrics {tuple(args.metrics)} were found "
-            f"under {', '.join(args.root)}"
+            f"under {root_list}"
         )
 
     plot_learning_curves(
