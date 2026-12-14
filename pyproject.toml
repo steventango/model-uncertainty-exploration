@@ -121,7 +121,12 @@ sbatch_args = { account = "def-amw8", gpus = "1", mem-per-cpu = "32G" }
 
 [tool.cluv.clusters.fir]
 env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
-sbatch_args = { account = "def-amw8", gpus = "1", mem-per-cpu = "32G" }
+# One entry per allocation: cluv submit picks the one sbatch --test-only says starts earliest.
+sbatch_args = [
+    { account = "rrg-whitem", gpus = "1", mem-per-cpu = "32G" },
+    { account = "def-whitem", gpus = "1", mem-per-cpu = "32G" },
+    { account = "def-amw8", gpus = "1", mem-per-cpu = "32G" },
+]
 
 [tool.cluv.clusters.nibi]
 env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
