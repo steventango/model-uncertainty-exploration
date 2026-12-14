@@ -121,11 +121,12 @@ sbatch_args = { account = "def-amw8", gpus = "1", mem-per-cpu = "32G" }
 
 [tool.cluv.clusters.fir]
 env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
+# fir requires a GPU model (h100 or a MIG slice such as nvidia_h100_80gb_hbm3_1g.10gb).
 # One entry per allocation: cluv submit picks the one sbatch --test-only says starts earliest.
 sbatch_args = [
-    { account = "rrg-whitem", gpus = "1", mem-per-cpu = "32G" },
-    { account = "def-whitem", gpus = "1", mem-per-cpu = "32G" },
-    { account = "def-amw8", gpus = "1", mem-per-cpu = "32G" },
+    { account = "rrg-whitem", gpus = "h100:1", mem-per-cpu = "32G" },
+    { account = "def-whitem", gpus = "h100:1", mem-per-cpu = "32G" },
+    { account = "def-amw8", gpus = "h100:1", mem-per-cpu = "32G" },
 ]
 
 [tool.cluv.clusters.nibi]
