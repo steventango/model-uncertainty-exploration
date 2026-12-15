@@ -83,7 +83,13 @@ class PPOConfig:
 
 @dataclass(frozen=True)
 class SACConfig:
-    """Soft Actor-Critic learner (sac.py). Defaults follow Haarnoja et al. 2018."""
+    """Soft Actor-Critic learner (sac.py), and MBPO's model rollouts (--solver mbpo).
+
+    SAC defaults follow Haarnoja et al. 2018; MBPO defaults follow its official
+    HalfCheetah config (k=1, M=400, real_ratio 0.05, rollouts every 250 env
+    steps, model buffer of 1000 env steps' rollouts) except updates_per_step
+    (G), 40 there.
+    """
 
     lr: float = 3e-4
     hidden_dim: int = 256
@@ -93,6 +99,15 @@ class SACConfig:
     batch_size: int = 256
     init_alpha: float = 1.0
     target_entropy: float | None = None  # None: -action_dim
+    rollout_length: int = 1  # k, model steps per rollout
+    rollouts_per_step: int = 400  # M, model rollouts per real-env step
+    rollout_freq: int = 250  # real-env steps between model-rollout batches
+    # Rollouts computed at once (0: all rollouts_per_step * rollout_freq). The
+    # same rollouts in sequential chunks, for lower peak memory.
+    rollout_chunk: int = 0
+    updates_per_step: int = 20  # G, SAC gradient steps per real-env step
+    real_ratio: float = 0.05  # share of each SAC batch from real data
+    model_retain_steps: int = 1000  # model buffer: M * k * this transitions
 
 
 @dataclass(frozen=True)
@@ -119,7 +134,7 @@ class Args:
     num_seeds: int = 1
     alpha: float = 0.0
     beta: float = 1.0
-    solver: Literal["ppo"] = "ppo"
+    solver: Literal["ppo", "mbpo"] = "ppo"
     model_free: bool = False
     model_env_mode: Literal["mean", "sample"] = "sample"
     explore_bonus: Literal["std", "eig", "rnd"] = "eig"
@@ -137,6 +152,7 @@ class Args:
     log_dir: str | None = None
     label: str = ""
     ppo: PPOConfig = field(default_factory=PPOConfig)
+    sac: SACConfig = field(default_factory=SACConfig)
     rnd: RNDConfig = field(default_factory=RNDConfig)
     model: ModelConfig = field(default_factory=ENNConfig)
 
@@ -152,6 +168,13 @@ class Args:
                 )
             if self.explore_bonus == "rnd":
                 raise ValueError("--explore-bonus rnd does not support Discrete obs")
+        if self.solver == "mbpo":
+            if self.offline or self.explore_bonus == "rnd":
+                raise ValueError("--solver mbpo needs an online env and no RND")
+            if self.sac.model_retain_steps < self.sac.rollout_freq:
+                raise ValueError(
+                    "--sac.model-retain-steps must hold one --sac.rollout-freq batch"
+                )
 
 
 def candidate_configs(m):

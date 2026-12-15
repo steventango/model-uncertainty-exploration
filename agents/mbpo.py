@@ -1,0 +1,355 @@
+"""MBPO (Janner et al. 2019): SAC on short model rollouts branched from real states.
+
+Each update fits the world model to the replay buffer, then, for the real-env
+steps of the latest rollout, in chunks of ``rollout_freq`` steps:
+  * branches ``rollouts_per_step * rollout_freq`` rollouts of ``rollout_length``
+    model steps from uniformly sampled buffer states with the current policy,
+    into a FIFO model buffer, and
+  * takes ``updates_per_step * rollout_freq`` SAC gradient steps on batches that
+    are ``real_ratio`` real data and the rest model data.
+
+SAC learns the task reward. Its state carries a learner axis after the seed axis
+so that more learners can share the world model; here there is one, which both
+acts (sampling) and is evaluated (tanh of the mean).
+"""
+
+import os
+import time
+from typing import Any, ClassVar, NamedTuple
+
+import distrax
+import jax
+import jax.numpy as jnp
+import orbax.checkpoint as ocp
+from flax import nnx
+from gymnax.environments import environment, spaces
+
+import validation
+from agents.base import Config, Env, Experience, PolicyState
+from batching import seed_slice, vsplit
+from config import SACConfig
+from logger import ExperimentLogger, log_time, log_validation
+from model_env import ModelEnvironment, ModelEnvState
+from models import make_batched_model, make_batched_rngs, make_batched_train_model
+from models.base import WorldModel
+from ppo import unstack_train_state
+from sac import SAC, SACPolicy, SACState
+
+
+class ModelBuffer(NamedTuple):
+    """FIFO buffer of model transitions; SAC's actions, in [-1, 1]."""
+
+    obs: jax.Array
+    action: jax.Array
+    reward: jax.Array
+    next_obs: jax.Array
+    done: jax.Array
+    ptr: jax.Array
+    count: jax.Array
+
+
+class MBPOState(NamedTuple):
+    models: WorldModel
+    model_train_state: Any
+    rngs: nnx.Rngs
+    sac: SACState  # (B, L): seeds, learners
+    model_buffer: ModelBuffer  # (B, L): each learner rolls out its own policy
+
+
+def _env_affine(low, high):
+    """Elementwise map of [-1, 1] onto [low, high]."""
+    low, high = jnp.asarray(low), jnp.asarray(high)
+    return distrax.ScalarAffine(shift=(high + low) / 2, scale=(high - low) / 2)
+
+
+class EnvActionPolicy(nnx.Module):
+    """Maps a SAC policy's [-1, 1] actions affinely onto the env's Box bounds."""
+
+    def __init__(self, policy: SACPolicy, low: tuple, high: tuple):
+        self.policy = policy
+        self.low = low
+        self.high = high
+
+    def __call__(self, obs):
+        pi, value = self.policy(obs)
+        affine = distrax.Block(_env_affine(self.low, self.high), 1)
+        return distrax.Transformed(pi, affine), value
+
+
+def _masked_mean_std(x, count):
+    """Per-dim mean and std over the first ``count`` rows of ``x`` (N, d)."""
+    mask = (jnp.arange(x.shape[0]) < count)[:, None]
+    mean = jnp.mean(x, axis=0, where=mask)
+    std = jnp.sqrt(jnp.mean((x - mean) ** 2, axis=0, where=mask))
+    return mean, std + 1e-6
+
+
+class MBPOAgent:
+    on_policy: ClassVar[bool] = False
+    LEARNERS: ClassVar[int] = 1
+
+    def __init__(
+        self,
+        *,
+        model_name: str,
+        model_config: Config,
+        model_dims: tuple[int, int, int, int],  # in_features, obs, out_features, act
+        predict_reward_terminated: bool,
+        head: str,
+        sac_config: SACConfig,
+        env: Env,
+        env_params: environment.EnvParams,
+        model_env: ModelEnvironment,
+        loggers: list[ExperimentLogger],
+        val_data=None,
+    ):
+        space = env.action_space(seed_slice(env_params, 0))
+        if not isinstance(space, spaces.Box):
+            raise TypeError("--solver mbpo needs a continuous (Box) action space")
+        self.model_name = model_name
+        self.model_config = model_config
+        self.model_dims = model_dims
+        self.predict_reward_terminated = predict_reward_terminated
+        self.head = head
+        self.cfg = sac_config
+        self.model_env = model_env
+        self.loggers = loggers
+        self.val_data = val_data
+        self.act_low = tuple(map(float, jnp.broadcast_to(space.low, space.shape)))
+        self.act_high = tuple(map(float, jnp.broadcast_to(space.high, space.shape)))
+        self.to_env = _env_affine(self.act_low, self.act_high)
+        self.obs_dim, self.act_dim = model_dims[1], space.shape[0]
+        self.sac = SAC(sac_config, self.obs_dim, self.act_dim)
+        self.capacity = (
+            sac_config.rollouts_per_step
+            * sac_config.rollout_length
+            * sac_config.model_retain_steps
+        )
+        self._train_model = make_batched_train_model(
+            model_name, model_config["UPDATE_STEPS"], model_config["MINIBATCH_SIZE"]
+        )
+        self._val_metrics = validation.make_batched_validation_metrics()
+        self._train_sac = {}  # jitted per number of real-env steps per update
+
+    def init(self, key: jax.Array) -> MBPOState:
+        sac_key, model_key, rngs_key, val_key = vsplit(key, 4)
+        models, model_train_state = make_batched_model(
+            self.model_name,
+            self.model_config,
+            *self.model_dims,
+            model_key,
+            predict_reward_terminated=self.predict_reward_terminated,
+            **({"head": self.head} if self.head != "deterministic" else {}),
+        )
+        if self.val_data is not None:
+            log_validation(
+                self.loggers, self._val_metrics, models, *self.val_data, 0, val_key
+            )
+        L = self.LEARNERS
+        sac = jax.vmap(jax.vmap(self.sac.init))(vsplit(sac_key, L).T)
+        B = sac.log_alpha.shape[0]
+        cap, d, a = self.capacity, self.obs_dim, self.act_dim
+        model_buffer = ModelBuffer(
+            obs=jnp.zeros((B, L, cap, d)),
+            action=jnp.zeros((B, L, cap, a)),
+            reward=jnp.zeros((B, L, cap)),
+            next_obs=jnp.zeros((B, L, cap, d)),
+            done=jnp.zeros((B, L, cap)),
+            ptr=jnp.zeros((B, L), jnp.int32),
+            count=jnp.zeros((B, L), jnp.int32),
+        )
+        return MBPOState(
+            models, model_train_state, make_batched_rngs(rngs_key), sac, model_buffer
+        )
+
+    def _policy(self, agent_state: MBPOState, deterministic: bool) -> PolicyState:
+        actor = jax.tree.map(lambda x: x[:, 0], agent_state.sac.actor)
+        policy = SACPolicy(self.sac.actor(actor), deterministic)
+        return (EnvActionPolicy(policy, self.act_low, self.act_high), None, None, None)
+
+    def explore_policy(self, agent_state: MBPOState) -> PolicyState:
+        return self._policy(agent_state, deterministic=False)
+
+    def eval_policy(self, agent_state: MBPOState) -> PolicyState:
+        return self._policy(agent_state, deterministic=True)
+
+    def _make_train_sac(self, model_def, env_steps: int):
+        cfg, sac, me = self.cfg, self.sac, self.model_env
+        freq = min(cfg.rollout_freq, env_steps)
+        n_chunks = env_steps // freq
+        M = cfg.rollouts_per_step * freq
+        n_real = round(cfg.batch_size * cfg.real_ratio)
+        n_model = cfg.batch_size - n_real
+
+        def per_learner(model, params, buffer, size, sac_state, mbuf, key):
+            def rollout(actor, obs, key):
+                """``rollout_length`` model steps from ``obs`` with ``actor``."""
+                k_z, key = jax.random.split(key)
+                state = ModelEnvState(
+                    obs=obs,
+                    terminated=jnp.bool_(False),
+                    time=0,
+                    z=model.sample_index(k_z, me.samples),
+                    last_action=me._zero_action,
+                )
+
+                def step(carry, key):
+                    state, alive = carry
+                    k_a, k_s = jax.random.split(key)
+                    a = sac.act(actor, state.obs, k_a)
+                    next_obs, next_state, r, term, _ = me.step_env(
+                        k_s, state, self.to_env.forward(a), params
+                    )
+                    # Past a termination, store absorbing no-ops.
+                    r = jnp.where(alive, r, 0.0)
+                    done = (term | ~alive).astype(jnp.float32)
+                    return (next_state, alive & ~term), (
+                        state.obs,
+                        a,
+                        r,
+                        next_obs,
+                        done,
+                    )
+
+                keys = jax.random.split(key, cfg.rollout_length)
+                return jax.lax.scan(step, (state, jnp.bool_(True)), keys)[1]
+
+            def add_rollouts(actor, mbuf, key):
+                k_start, k_roll = jax.random.split(key)
+                obs0 = buffer.obs[jax.random.randint(k_start, (M,), 0, size)]
+                keys = jax.random.split(k_roll, M)
+                one = lambda obs, key: rollout(actor, obs, key)
+                C = cfg.rollout_chunk
+                if C and C < M and M % C == 0:
+                    # M / C sequential chunks of the same rollouts (same keys):
+                    # peak memory of C rollouts.
+                    split = lambda x: x.reshape((M // C, C) + x.shape[1:])
+                    tr = jax.lax.map(
+                        lambda a: jax.vmap(one)(*a), (split(obs0), split(keys))
+                    )
+                    tr = jax.tree.map(lambda x: x.reshape((M,) + x.shape[2:]), tr)
+                else:
+                    tr = jax.vmap(one)(obs0, keys)  # (M, k, ...)
+                tr = jax.tree.map(lambda x: x.reshape((-1,) + x.shape[2:]), tr)
+                n = M * cfg.rollout_length
+                pos = (mbuf.ptr + jnp.arange(n)) % self.capacity
+                fields = [
+                    getattr(mbuf, f).at[pos].set(v) for f, v in zip(mbuf._fields, tr)
+                ]
+                return ModelBuffer(
+                    *fields,
+                    ptr=(mbuf.ptr + n) % self.capacity,
+                    count=jnp.minimum(mbuf.count + n, self.capacity),
+                ), tr[2].mean()
+
+            def real_batch(key):
+                idx = jax.random.randint(key, (n_real,), 0, size)
+                return (
+                    buffer.obs[idx],
+                    self.to_env.inverse(buffer.action[idx]),
+                    buffer.raw_reward[idx],
+                    buffer.info["final_observation"][idx],
+                    buffer.terminated[idx].astype(jnp.float32),
+                )
+
+            def grad_step(mbuf, sac_state, key):
+                k_m, k_r, k_u = jax.random.split(key, 3)
+                idx = jax.random.randint(k_m, (n_model,), 0, mbuf.count)
+                batch = tuple(getattr(mbuf, f)[idx] for f in mbuf._fields[:5])
+                if n_real:
+                    batch = jax.tree.map(
+                        lambda m, r: jnp.concatenate([m, r]), batch, real_batch(k_r)
+                    )
+                return sac.update(sac_state, batch, k_u)
+
+            def chunk(carry, key):
+                sac_state, mbuf = carry
+                k_roll, k_grad = jax.random.split(key)
+                mbuf, model_reward = add_rollouts(sac_state.actor, mbuf, k_roll)
+                sac_state, metrics = jax.lax.scan(
+                    lambda s, k: grad_step(mbuf, s, k),
+                    sac_state,
+                    jax.random.split(k_grad, cfg.updates_per_step * freq),
+                )
+                metrics = jax.tree.map(jnp.mean, metrics)
+                return (sac_state, mbuf), {**metrics, "model_reward": model_reward}
+
+            (sac_state, mbuf), metrics = jax.lax.scan(
+                chunk, (sac_state, mbuf), jax.random.split(key, n_chunks)
+            )
+            return sac_state, mbuf, jax.tree.map(jnp.mean, metrics)
+
+        def per_seed(model_state, params, buffer, size, sac_state, mbuf, key):
+            model = nnx.merge(model_def, model_state)
+            params = params.replace(model=model)
+            keys = jax.random.split(key, self.LEARNERS)
+            return jax.vmap(per_learner, in_axes=(None, None, None, None, 0, 0, 0))(
+                model, params, buffer, size, sac_state, mbuf, keys
+            )
+
+        axes = me.default_params.seed_vmap_axes()
+        return jax.jit(jax.vmap(per_seed, in_axes=(0, axes, 0, None, 0, 0, 0)))
+
+    def update(
+        self, agent_state: MBPOState, experience: Experience, key: jax.Array
+    ) -> MBPOState:
+        val_keys, sac_keys = vsplit(key, 2)
+        step = experience.size
+        size = jnp.asarray(experience.size)
+        buffer = experience.buffer
+
+        t0 = time.perf_counter()
+        history = self._train_model(
+            agent_state.models,
+            agent_state.model_train_state,
+            buffer,
+            size,
+            agent_state.rngs,
+        )
+        jax.block_until_ready(history)
+        log_time(self.loggers, "time/model_train_s", t0, step)
+        for b, logger in enumerate(self.loggers):
+            logger.log_loss_history(seed_slice(history, b), experience.rollout)
+        if self.val_data is not None:
+            log_validation(
+                self.loggers,
+                self._val_metrics,
+                agent_state.models,
+                *self.val_data,
+                step,
+                val_keys,
+            )
+
+        mean, std = jax.vmap(_masked_mean_std, in_axes=(0, None))(buffer.obs, size)
+        set_stats = jax.vmap(self.sac.set_obs_stats, in_axes=(0, None, None))
+        sac_state = jax.vmap(set_stats)(agent_state.sac, mean, std)
+
+        env_steps = experience.latest.obs.shape[1] * experience.latest.obs.shape[2]
+        model_def, model_state = nnx.split(agent_state.models)
+        if env_steps not in self._train_sac:
+            self._train_sac[env_steps] = self._make_train_sac(model_def, env_steps)
+        t0 = time.perf_counter()
+        sac_state, model_buffer, metrics = self._train_sac[env_steps](
+            model_state,
+            self.model_env.default_params,
+            buffer,
+            size,
+            sac_state,
+            agent_state.model_buffer,
+            sac_keys,
+        )
+        jax.block_until_ready(metrics)
+        log_time(self.loggers, "time/sac_train_s", t0, step)
+        for b, logger in enumerate(self.loggers):
+            for k, v in metrics.items():
+                logger.log_scalar(f"sac/{k}", float(v[b, 0]), step)
+        return agent_state._replace(sac=sac_state, model_buffer=model_buffer)
+
+    def save(self, agent_state: MBPOState, seed_dir: str, b: int) -> None:
+        checkpointer = ocp.StandardCheckpointer()
+        base = os.path.join(os.path.abspath(seed_dir), "checkpoint")
+        _, model_state = nnx.split(unstack_train_state(agent_state.models, b))
+        checkpointer.save(os.path.join(base, "model"), model_state)
+        actor = jax.tree.map(lambda x: x[b, 0], agent_state.sac.actor)
+        checkpointer.save(os.path.join(base, "sac", "actor"), actor)
+        checkpointer.wait_until_finished()
