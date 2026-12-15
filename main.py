@@ -414,16 +414,15 @@ def main(args: Args):
         hparams_offline = {}
         if args.offline_dataset is not None:
             print(f"Loading offline dataset: {args.offline_dataset}")
-            if args.offline_dataset.startswith("coverage:"):
+            dataset = args.offline_dataset
+            if dataset.startswith("coverage:"):
                 # scripts/make_coverage_dataset.py output for this env.
                 cov_dir = os.environ.get(
                     "MODEL_EVAL_COVERAGE_DIR", os.path.expanduser("~/data/coverage")
                 )
-                name = args.offline_dataset.removeprefix("coverage:") or args.env
-                args.offline_dataset = os.path.join(cov_dir, f"{name}.hdf5")
-            is_d4rl = args.offline_dataset.startswith(
-                "d4rl:"
-            ) or args.offline_dataset.endswith(".hdf5")
+                name = dataset.removeprefix("coverage:") or args.env
+                dataset = os.path.join(cov_dir, f"{name}.hdf5")
+            is_d4rl = dataset.startswith("d4rl:") or dataset.endswith(".hdf5")
             load = load_d4rl_transitions if is_d4rl else load_minari_transitions
             excl = (
                 {"exclude_heldout": args.model_eval.heldout}
@@ -431,14 +430,14 @@ def main(args: Args):
                 else {}
             )
             offline, data_obs_space, data_act_space, behaviour_return = load(
-                args.offline_dataset, **excl
+                dataset, **excl
             )
             if (
                 data_obs_space.shape != obs_space.shape
                 or data_act_space.shape != action_space.shape
             ):
                 raise ValueError(
-                    f"{args.offline_dataset} spaces (obs {data_obs_space.shape}, "
+                    f"{dataset} spaces (obs {data_obs_space.shape}, "
                     f"action {data_act_space.shape}) do not match {args.env} "
                     f"(obs {obs_space.shape}, action {action_space.shape})"
                 )
