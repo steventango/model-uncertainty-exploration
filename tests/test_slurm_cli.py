@@ -2,6 +2,7 @@
 queues and results, the [tool.cluv] config, and the run.sbatch job script."""
 
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -155,8 +156,13 @@ def test_squeue_arguments_survive_clush_unquoted(monkeypatch):
     calls: list = []
     monkeypatch.setattr(queue.subprocess, "run", _fake_run("", calls))
     queue.active_task_ids(JOB_NAMES)
-    for arg in calls[0][2:]:
-        assert not any(c in arg for c in " |;&<>"), f"clush passes {arg!r} unquoted"
+    # clush joins the arguments and the remote shell re-splits them once.
+    remote = shlex.split(" ".join(calls[0][2:]))
+    assert remote[:2] == ["bash", "-lc"]
+    squeue = shlex.split(remote[2])
+    assert squeue[0] == "squeue"
+    assert squeue[squeue.index("-n") + 1] == ",".join(sorted(JOB_NAMES))
+    assert squeue[squeue.index("-o") + 1] == "%j,%i"
 
 
 @pytest.mark.parametrize(
@@ -329,6 +335,7 @@ def fake_cluster(tmp_path):
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "HOME": str(tmp_path),
         "SLURM_SUBMIT_DIR": str(project),
+        "SCRATCH": str(tmp_path / "scratch"),
         "SLURM_TMPDIR": str(tmpdir),
         "SLURM_ARRAY_TASK_ID": "7",
         "GIT_COMMIT": old_commit,
