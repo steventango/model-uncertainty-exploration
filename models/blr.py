@@ -53,16 +53,16 @@ class BLRModel(WorldModel):
 
     def predict_mean(self, x):
         """x: (in_features,) → (out_features,)."""
-        return self.w_mean.value @ self.features(x)
+        return self.w_mean[...] @ self.features(x)
 
     def predict_sample(self, x, index):
-        return self.w_samples.value[index] @ self.features(x)
+        return self.w_samples[...][index] @ self.features(x)
 
     def variance(self, x, z):
         """Closed-form posterior variance."""
         phi = self.features(x)
-        v = jax.scipy.linalg.solve_triangular(self.L.value, phi, lower=True)
-        return self.noise.value * (v @ v)
+        v = jax.scipy.linalg.solve_triangular(self.L[...], phi, lower=True)
+        return self.noise[...] * (v @ v)
 
 
 def _train_model(
@@ -131,10 +131,10 @@ def _train_model(
         - jax.scipy.special.gammaln(a_0)
     ).sum()
 
-    model.noise.value = sigma2
-    model.w_mean.value = mu_n
-    model.w_samples.value = w_samples
-    model.L.value = L
+    model.noise[...] = sigma2
+    model.w_mean[...] = mu_n
+    model.w_samples[...] = w_samples
+    model.L[...] = L
 
     return {"loss": jnp.array([-log_marginal_likelihood])}
 

@@ -1,4 +1,5 @@
 import json
+import os
 import shlex
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -9,7 +10,6 @@ from slurm.queue import active_task_ids
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
-SBATCH_SCRIPT = SCRIPT_DIR / "run.sbatch"
 CONFIG_NAME = "config.json"
 
 CLASSIC_ENVS = (
@@ -45,7 +45,8 @@ class Experiment:
     num_seeds: int = 30
     description: str = ""
     time_limit: str = "3:00:00"
-    mem_per_cpu: str = "32G"
+    memory_gb: int = 32
+    vram_gb: int = 10
 
     @property
     def num_tasks(self) -> int:
@@ -77,8 +78,10 @@ class Experiment:
         path.write_text(json.dumps(self.task_config(task_id), indent=2) + "\n")
         return path
 
-    def is_complete(self, task_id: int) -> bool:
-        return (self.log_dir(task_id) / "COMPLETE").is_file()
+    def is_complete(self, task_id: int, results_dir: Path) -> bool:
+        return (
+            results_dir / self.name / self.task_dir_name(task_id) / "COMPLETE"
+        ).is_file()
 
     def grid_line(self) -> str:
         envs = {cfg.env for cfg in self.configs}
@@ -105,32 +108,32 @@ def job_names(exp: Experiment) -> set[str]:
     return {job_name(exp, cfg.label) for cfg in exp.configs}
 
 
-def active_task_ids_for_experiment(
-    exp: Experiment, *, user: str | None = None
-) -> set[int]:
-    active: set[int] = set()
-    # Union the active task IDs across every label-derived job name. This is correct
-    # because task_ids are globally unique across label groups (each task_id maps to
-    # exactly one label), so the per-job-name sets are disjoint — the union can never
-    # conflate one label's active task with another's.
-    for name in job_names(exp):
-        active |= active_task_ids(name, user=user)
-    return active
+def active_task_ids_for_experiment(exp: Experiment) -> set[int]:
+    return active_task_ids({"cluv-" + name for name in job_names(exp)})
+
+
+def local_results_dir() -> Path:
+    """Where `cluv sync` puts results on this machine: results_path with [tool.cluv.local] env."""
+    from cluv.config import load_cluv_config
+
+    return Path(
+        os.path.expandvars(load_cluv_config(REPO_ROOT / "pyproject.toml").results_path)
+    )
 
 
 def tasks_to_submit(
     exp: Experiment,
     *,
     skip_active: bool = True,
-    user: str | None = None,
 ) -> tuple[list[int], int, int]:
-    active = active_task_ids_for_experiment(exp, user=user) if skip_active else set()
+    active = active_task_ids_for_experiment(exp) if skip_active else set()
+    results_dir = local_results_dir()
     complete = 0
     in_progress = 0
     to_submit: list[int] = []
 
     for task_id in range(exp.num_tasks):
-        if exp.is_complete(task_id):
+        if exp.is_complete(task_id, results_dir):
             complete += 1
             continue
         if task_id in active:

@@ -22,14 +22,14 @@ class RBFFeatures(nnx.Module):
         self.n_valid = nnx.Variable(jnp.zeros((), dtype=jnp.int32))
 
     def update(self, X: jax.Array, pointer) -> None:
-        self.C.value = X
-        self.n_valid.value = pointer.astype(jnp.int32)
+        self.C[...] = X
+        self.n_valid[...] = pointer.astype(jnp.int32)
 
     def __call__(self, x: jax.Array) -> jax.Array:
-        diff = jnp.expand_dims(x, axis=-2) - self.C.value
+        diff = jnp.expand_dims(x, axis=-2) - self.C[...]
         sq_dist = jnp.sum(diff**2, axis=-1)
         phi = jnp.exp(-sq_dist / (2 * self.length_scale**2))
-        valid = jnp.arange(self.num_features) < self.n_valid.value
+        valid = jnp.arange(self.num_features) < self.n_valid[...]
         rbf = phi * valid
         bias = jnp.ones(x.shape[:-1] + (1,))
         return jnp.concatenate([bias, rbf], axis=-1)
@@ -52,7 +52,7 @@ class RFFFeatures(nnx.Module):
         pass
 
     def __call__(self, x: jax.Array) -> jax.Array:
-        y = x @ self.W.value.T + self.b.value
+        y = x @ self.W[...].T + self.b[...]
         phi = jnp.sqrt(2.0 / self.num_features) * jnp.cos(y)
         bias = jnp.ones(x.shape[:-1] + (1,))
         return jnp.concatenate([bias, phi], axis=-1)

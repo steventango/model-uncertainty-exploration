@@ -32,6 +32,7 @@ gpjax = { git = "https://github.com/thomaspinder/GPJax.git" }
 
 [dependency-groups]
 dev = [
+    "cluster-uv>=0.1.10",
     "pytest>=8.0",
     "ruff>=0.17.3",
 ]
@@ -40,7 +41,85 @@ dev = [
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-m 'not gpu'"
+filterwarnings = [
+    "error:.*\\.value.*is now deprecated:DeprecationWarning",
+    "error::DeprecationWarning:(agents|batching|compat|config|data|env_config|environments|evaluation|ground_truth|logger|main|model_env|models|networks|noisy_mountain_car|normalization|offline_data|plant_env|plotting|ppo|rnd|scripts|slurm|tests|validation|wrappers).*",
+]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "gpu: full-scale GPU golden test, run with -m gpu",
 ]
+
+[tool.cluv]
+job_script_path = "slurm/run.sbatch"
+results_path = "$SCRATCH/model-uncertainty-exploration/runs"
+results_symlink = "runs"
+project_dir = "$HOME/model-uncertainty-exploration"
+
+[tool.cluv.env]
+# Compute nodes are offline unless a cluster overrides this.
+UV_OFFLINE = "1"
+WANDB_MODE = "offline"
+MPLBACKEND = "Agg"
+OMP_NUM_THREADS = "1"
+OPENBLAS_NUM_THREADS = "1"
+MKL_NUM_THREADS = "1"
+XLA_PYTHON_CLIENT_MEM_FRACTION = "0.9"
+
+
+[tool.cluv.local]
+# <main checkout>/runs, run from the repo root.
+env = { SCRATCH = "$PWD/.." }
+
+[tool.cluv.sbatch_args]
+requeue = true
+time = "3:00:00"
+nodes = "1"
+ntasks = "1"
+cpus-per-task = "1"
+
+
+[tool.cluv.clusters.tamia]
+# Whole node only: a task uses one of the 4 GPUs and bills for all 4.
+sbatch_args = { account = "aip-amw8", gpus-per-node = "h100:4", mem-per-cpu = "32G" }
+
+[tool.cluv.clusters.killarney]
+project_dir = "$SCRATCH/repos/model-uncertainty-exploration"
+sbatch_args = { account = "aip-amw8", gpus = "1", mem-per-cpu = "32G" }
+
+[tool.cluv.clusters.rocky]
+sbatch_args = { account = "aip-amw8", gpus = "1", mem-per-cpu = "32G" }
+
+[tool.cluv.clusters.vulcan]
+sbatch_args = { account = "aip-amw8", gpus = "1", mem-per-cpu = "32G" }
+
+[tool.cluv.clusters.rorqual]
+sbatch_args = { account = "def-amw8", gpus = "1", mem-per-cpu = "32G" }
+
+[tool.cluv.clusters.fir]
+env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
+sbatch_args = [
+    { account = "rrg-whitem", gpus = "h100:1", mem-per-cpu = "32G" },
+    { account = "def-whitem", gpus = "h100:1", mem-per-cpu = "32G" },
+    { account = "def-amw8", gpus = "h100:1", mem-per-cpu = "32G" },
+]
+
+[tool.cluv.clusters.nibi]
+env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
+sbatch_args = [
+    { account = "def-amw8", gpus = "h100:1", mem-per-cpu = "32G" },
+    { account = "def-whitem", gpus = "h100:1", mem-per-cpu = "32G" },
+]
+
+[tool.cluv.clusters.trillium]
+#trillium should not be used for GPU jobs, request trillium-gpu instead
+#ask for a GPU so that it fails.
+sbatch_args = { account = "def-amw8", gpus-per-node = "1" }
+project_dir = "$SCRATCH/repos/model-uncertainty-exploration"
+
+[tool.cluv.clusters.trillium-gpu]
+sbatch_args = { account = "def-amw8", gpus-per-node = "1" }
+project_dir = "$SCRATCH/repos/model-uncertainty-exploration"
+
+[tool.cluv.clusters.narval]
+sbatch_args = { account = "def-amw8", gpus = "1", mem-per-cpu = "32G" }

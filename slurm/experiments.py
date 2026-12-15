@@ -14,6 +14,7 @@ classic_grid = Experiment(
     description="std bonus; exploit / explore / both x mean / sample",
 )
 
+
 eig_a0b1 = Experiment(
     name="eig_a0b1",
     configs=tuple(
@@ -327,7 +328,7 @@ classic_plan_every_cheap_model_long = Experiment(
         )
     ),
     time_limit="6:00:00",
-    mem_per_cpu="128G",
+    memory_gb=128,
     description=(
         "plan every step, up to 1000 real steps (or 6h timeout); "
         "ENN update_steps//10 + full PPO; stress-test post-100 stability"
@@ -383,7 +384,7 @@ classic_plan_every_cheap_model_long_variants = Experiment(
         ),
     ),
     time_limit="30:00:00",
-    mem_per_cpu="128G",
+    memory_gb=128,
     description=(
         "plan every step, up to 1000 real steps (30h wall budget); cheap ENN "
         "(update_steps//10) + full PPO; exploit/explore x mean/sample, eig "
@@ -392,127 +393,41 @@ classic_plan_every_cheap_model_long_variants = Experiment(
     ),
 )
 
-# Jumpstart (Minari offline data prefills the buffer, update before step 0) vs
-# from scratch on HalfCheetah-v5 (MJX), x sample/mean model env. 5 seeds per
-# task (fits the 3h queue), two seed shards per arm -> 10 seeds per arm.
-minari_jumpstart = Experiment(
-    name="minari_jumpstart",
-    configs=tuple(
-        RunConfig(
-            env="HalfCheetah-v5",
+# test experiment for launcher equivalence
+small_experiment = Experiment(
+    name="small_experiment",
+    configs=(
+        *sweep(
+            env=("Pendulum-v1", "CartPole-v1"),
             alpha=0.0,
             beta=1.0,
-            mode=mode,
+            mode="sample",
             bonus="eig",
-            label=f"{arm}_{mode}",
-            overrides=(
-                ("seed", seed),
-                ("max_steps", 100_000),
-                ("clip_obs_to_data", True),
-                *(
-                    (("offline_dataset", "mujoco/halfcheetah/medium-v0"),)
-                    if arm == "jumpstart"
-                    else ()
-                ),
-            ),
-        )
-        for arm, mode, seed in product(
-            ("jumpstart", "scratch"), ("sample", "mean"), (0, 5)
-        )
+            label="ln_off",
+            steps_per_rollout=1,
+            max_steps=10,
+            model__update_steps=100,
+            ppo__total_timesteps=2e5,
+        ),
+        *sweep(
+            env=("Pendulum-v1", "CartPole-v1"),
+            alpha=0.0,
+            beta=1.0,
+            mode="sample",
+            bonus="eig",
+            label="ln_on",
+            steps_per_rollout=1,
+            max_steps=10,
+            model__update_steps=100,
+            ppo__total_timesteps=2e5,
+            ppo__use_layer_norm=True,
+        ),
     ),
-    num_seeds=5,
-    time_limit="3:00:00",
-    mem_per_cpu="64G",
+    num_seeds=3,
+    time_limit="0:15:00",
     description=(
-        "HalfCheetah-v5 100k steps: Minari medium-v0 jumpstart vs scratch x "
-        "sample/mean model env; eig explore-only; 2 shards x 5 seeds"
-    ),
-)
-
-# D4RL HalfCheetah (exact MuJoCo 2.1.0 physics, environments/d4rl_remote.py):
-# offline-dataset warm start on the 5 standard v2 datasets + scratch, 100k real
-# steps, 5 seeds vmapped per task, eval every 5k steps x 10 episodes (mean action).
-#   ours:    --solver mbpo (SAC on ENN model rollouts, alpha 1 beta 1 EIG),
-#            model-only jumpstart (dataset trains the model; SAC buffer online-only)
-#   sac:     SAC, auto temperature, buffer prefilled with the dataset (no pretraining)
-#   sacinac: SAC fine-tuning 1M-update offline InAC (arXiv 2505.00913's SAC baseline)
-#   inac:    1M-update offline InAC, then InAC fine-tuning (2505.00913 without AJS)
-# InAC tau: official inac_pytorch HalfCheetah commands (expert 0.01, medexp 0.1,
-# medium 0.33, medrep 0.5); random is not listed there: 0.5, our choice.
-D4RL_HC_DATASETS = ("random", "medium", "medium-replay", "medium-expert", "expert")
-D4RL_HC_INAC_TAU = {
-    "random": 0.5,
-    "medium": 0.33,
-    "medium-replay": 0.5,
-    "medium-expert": 0.1,
-    "expert": 0.01,
-}
-_D4RL_OURS = (
-    ("solver", "mbpo"),
-    ("steps_per_rollout", 250),
-    # MBPO default G=20, not 40: the Vulcan probe took 71s per 250-step rollout
-    # at G=40 with 5 seeds (61s SAC), about 8h per 100k steps.
-    ("sac.updates_per_step", 20),
-    ("sac.target_entropy", -3),
-    ("clip_obs_to_data", True),
-    ("max_steps", 100_000),
-    ("eval_every", 5000),
-    ("eval_episodes", 10),
-    ("model.epinet.learnable_hidden_dim", 128),
-)
-
-
-def _d4rl_ours(ds):
-    data = (
-        ()
-        if ds is None
-        else (
-            ("offline_dataset", f"d4rl:halfcheetah-{ds}-v2"),
-            ("sac.jumpstart", "model"),
-        )
-    )
-    return RunConfig(
-        env="D4RL-HalfCheetah",
-        alpha=1.0,
-        beta=1.0,
-        mode="sample",
-        bonus="eig",
-        label=f"ours_{ds or 'scratch'}",
-        overrides=_D4RL_OURS + data,
-    )
-
-
-def _d4rl_baseline(algo, ds):
-    data = () if ds is None else (("dataset", f"d4rl:halfcheetah-{ds}-v2"),)
-    if ds is not None and algo != "sac":  # InAC's tau; plain SAC: one initial alpha
-        data += (("tau", D4RL_HC_INAC_TAU[ds]),)
-    name = {"sac": "sac", "sac_from_inac": "sacinac", "inac": "inac"}[algo]
-    return RunConfig(
-        env="D4RL-HalfCheetah",
-        alpha=0.0,
-        beta=0.0,
-        mode="-",
-        model="-",
-        label=f"{name}_{ds or 'scratch'}",
-        script="offline_to_online.py",
-        overrides=(("algo", algo), ("online_steps", 100_000)) + data,
-    )
-
-
-d4rl_halfcheetah_o2o = Experiment(
-    name="d4rl_halfcheetah_o2o",
-    configs=(
-        *(_d4rl_ours(ds) for ds in (*D4RL_HC_DATASETS, None)),
-        *(_d4rl_baseline("sac", ds) for ds in (*D4RL_HC_DATASETS, None)),
-        *(_d4rl_baseline("sac_from_inac", ds) for ds in D4RL_HC_DATASETS),
-        *(_d4rl_baseline("inac", ds) for ds in D4RL_HC_DATASETS),
-    ),
-    num_seeds=5,
-    time_limit="8:00:00",  # ours ~4.5h at G=20; baselines submitted at 1h/2h
-    mem_per_cpu="64G",
-    description=(
-        "D4RL HalfCheetah v2 (MuJoCo 2.1.0) 100k steps: ours / SAC prefilled / "
-        "SAC from InAC / InAC x 5 datasets (+ scratch for ours, SAC)"
+        "launcher check; plan every step, 10 real steps, ENN 100 updates, "
+        "PPO 2e5 timesteps; continuous + discrete env, 2 label groups"
     ),
 )
 
@@ -533,7 +448,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         classic_plan_every_cheap_ppo_ent,
         classic_plan_every_cheap_model_long,
         classic_plan_every_cheap_model_long_variants,
-        minari_jumpstart,
-        d4rl_halfcheetah_o2o,
+        small_experiment,
     )
 }

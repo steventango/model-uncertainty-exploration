@@ -1,49 +1,49 @@
-"""CLI for Vulcan SLURM experiment grids.
+"""CLI for SLURM experiment grids.
 
 Usage (from repo root):
   python -m slurm list
-  python -m slurm submit EXPERIMENT [--dry-run] [--include-active]
-  python -m slurm submit EXPERIMENT --account ACCT
+  python -m slurm submit EXPERIMENT [--dry-run] [--include-active] [--cluster CLUSTER]
 
-Set SLURM_ACCOUNT or pass --account for sbatch.
+Accounts and GPUs come from [tool.cluv] in pyproject.toml.
 """
 
 import argparse
-import os
 import subprocess
 import sys
 from collections import defaultdict
-from pathlib import Path
 
 from slurm.experiments import EXPERIMENTS
 from slurm.grid import (
     REPO_ROOT,
-    SBATCH_SCRIPT,
-    SCRIPT_DIR,
     Experiment,
     job_name,
     tasks_to_submit,
 )
-from slurm.queue import array_spec
+from slurm.queue import QueueCheckFailed, array_spec
+
+MEM_PER_CPU_GB = (
+    32  # every cluster's mem-per-cpu in pyproject.toml; trillium ties memory to CPUs
+)
 
 
-def _sbatch_args(
-    exp: Experiment,
-    label: str,
-    to_submit: list[int],
-    account: str | None,
+def _submission_command(
+    exp: Experiment, label: str, to_submit: list[int], cluster: str = "first"
 ) -> list[str]:
     name = job_name(exp, label)
     args = [
+        "cluv",
+        "submit",
+        cluster,
         f"--job-name={name}",
         f"--time={exp.time_limit}",
-        f"--mem-per-cpu={exp.mem_per_cpu}",
-        f"--export=ALL,REPO_ROOT={REPO_ROOT},EXPERIMENT={exp.name}",
+        f"--cpus-per-task={-(-exp.memory_gb // MEM_PER_CPU_GB)}",
         f"--array={array_spec(to_submit)}",
-        str(SBATCH_SCRIPT),
+        f"--vram={exp.vram_gb}GB",
+        "--parsable",
+        "--no-fetch-results",
+        "--",
+        exp.name,
     ]
-    if account:
-        args.insert(1, f"--account={account}")
     return args
 
 
@@ -64,14 +64,20 @@ def _cmd_submit(args: argparse.Namespace, experiments: dict[str, Experiment]) ->
     exp = experiments[args.experiment]
 
     if not (REPO_ROOT / ".venv").is_dir():
-        print(
-            f"No .venv in {REPO_ROOT} — run {SCRIPT_DIR / 'setup.sh'}", file=sys.stderr
-        )
+        print(f"No .venv in {REPO_ROOT} — run cluv sync locally", file=sys.stderr)
         return 1
 
-    to_submit, complete, in_progress = tasks_to_submit(
-        exp, skip_active=not args.include_active
-    )
+    try:
+        to_submit, complete, in_progress = tasks_to_submit(
+            exp, skip_active=not args.include_active
+        )
+    except QueueCheckFailed as error:
+        print(
+            f"Can't tell which tasks are queued: {error}\n"
+            "Run `cluv login`, or pass --include-active to submit without checking.",
+            file=sys.stderr,
+        )
+        return 1
     by_label = _tasks_by_label(exp, to_submit)
 
     if args.dry_run:
@@ -82,38 +88,47 @@ def _cmd_submit(args: argparse.Namespace, experiments: dict[str, Experiment]) ->
             f"To submit: {len(to_submit)}"
         )
         for label, task_ids in sorted(by_label.items()):
-            sbatch_args = _sbatch_args(exp, label, task_ids, args.account)
+            submission_command = _submission_command(exp, label, task_ids, args.cluster)
             label_note = f" (label={label!r})" if label else ""
-            print(f"Would run{label_note}: sbatch {' '.join(sbatch_args)}")
+            print(f"Would run{label_note}: {' '.join(submission_command)}")
         return 0
 
     if not to_submit:
         print("Nothing to submit (all tasks complete or already queued/running).")
         return 0
 
-    scratch = Path("/scratch") / os.environ.get("USER", "") / "logs" / "mue"
     for label, task_ids in sorted(by_label.items()):
         name = job_name(exp, label)
-        (scratch / name).mkdir(parents=True, exist_ok=True)
-        sbatch_args = _sbatch_args(exp, label, task_ids, args.account)
         result = subprocess.run(
-            ["sbatch", *sbatch_args], capture_output=True, text=True, check=True
+            _submission_command(exp, label, task_ids, args.cluster),
+            capture_output=True,
+            text=True,
+            check=False,
         )
-        job_id = result.stdout.split()[-1]
+        if result.returncode != 0:
+            print(
+                f"cluv submit failed for {name}:\n{result.stderr}{result.stdout}\n"
+                f"sbatch errors are in ~/.cache/cluv/{REPO_ROOT.name}/submission_logs/",
+                file=sys.stderr,
+            )
+            return 1
+        # --parsable prints "<cluster>:<job_id>" for `first`, just "<job_id>" otherwise.
+        cluster, _, job_id = result.stdout.strip().rpartition(":")
+        cluster = cluster or args.cluster
         label_note = f", label={label!r}" if label else ""
         print(
             f"Submitted {name} array job {job_id} "
-            f"({len(task_ids)} tasks, 1 full L40S x {exp.time_limit} "
-            f"/ {exp.mem_per_cpu} each{label_note})"
+            f"({len(task_ids)} tasks on {cluster}, {exp.time_limit} "
+            f"{exp.memory_gb} GB and {exp.vram_gb} GB of VRAM each{label_note})"
         )
-        print(f"Monitor: squeue -u $USER -j {job_id}")
-        print(f"Logs:    /scratch/$USER/logs/mue/{name}/{job_id}_*.out")
+        print(f"Monitor: ssh {cluster} squeue --me -j {job_id}")
+        print(f"Logs:    runs/{cluster}_{job_id}/slurm-{job_id}_*.out on {cluster}")
     return 0
 
 
 def main() -> int:
     names = sorted(EXPERIMENTS)
-    parser = argparse.ArgumentParser(description="Vulcan SLURM experiment grids.")
+    parser = argparse.ArgumentParser(description="SLURM experiment grids.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("list", help="list registered experiments").set_defaults(
@@ -125,9 +140,9 @@ def main() -> int:
     submit.add_argument("--dry-run", action="store_true")
     submit.add_argument("--include-active", action="store_true")
     submit.add_argument(
-        "--account",
-        default=os.environ.get("SLURM_ACCOUNT"),
-        help="SLURM account (default: $SLURM_ACCOUNT)",
+        "--cluster",
+        default="first",
+        help="cluster to submit experiments to (default: first)",
     )
     submit.set_defaults(func=lambda args: _cmd_submit(args, EXPERIMENTS))
 
