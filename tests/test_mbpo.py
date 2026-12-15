@@ -1,5 +1,7 @@
 import dataclasses
 
+import gymnax
+import h5py
 import jax
 import numpy as np
 import orbax.checkpoint as ocp
@@ -118,3 +120,97 @@ def test_soft_reset_changes_nothing_before_the_first_reset(tmp_path):
         before = {t: v for t, v in off(tag).items() if t < 600}
         assert {t: on(tag)[t] for t in before} == before, tag
     assert on("sac_explore/q")[600] != off("sac_explore/q")[600]
+
+
+def _write_pendulum_d4rl(path, episodes=5, ep_len=200):
+    """A raw D4RL-format hdf5 of uniform-random Pendulum-v1 episodes."""
+    env, params = gymnax.make("Pendulum-v1")
+
+    def episode(key):
+        k_reset, key = jax.random.split(key)
+        obs, state = env.reset(k_reset, params)
+
+        def step(carry, key):
+            obs, state = carry
+            k_a, k_s = jax.random.split(key)
+            a = jax.random.uniform(k_a, (1,), minval=-2.0, maxval=2.0)
+            next_obs, state, r, _, _ = env.step_env(k_s, state, a, params)
+            return (next_obs, state), (obs, a, r, next_obs)
+
+        return jax.lax.scan(step, (obs, state), jax.random.split(key, ep_len))[1]
+
+    keys = jax.random.split(jax.random.key(0), episodes)
+    obs, act, rew, next_obs = (
+        np.asarray(x).reshape(episodes * ep_len, -1) for x in jax.vmap(episode)(keys)
+    )
+    with h5py.File(path, "w") as h:
+        h["observations"] = obs
+        h["next_observations"] = next_obs
+        h["actions"] = act
+        h["rewards"] = rew[:, 0]
+        h["terminals"] = np.zeros(len(obs), bool)
+        h["timeouts"] = np.arange(len(obs)) % ep_len == ep_len - 1
+    return str(path)
+
+
+def _events(seed_dir):
+    """Every scalar tag as a list of (step, value), in logging order."""
+    acc = EventAccumulator(str(seed_dir), size_guidance={"scalars": 0})
+    acc.Reload()
+    tags = acc.Tags()["scalars"]
+    return {t: [(e.step, e.value) for e in acc.Scalars(t)] for t in tags}
+
+
+@pytest.fixture(scope="module")
+def jumpstart_runs(tmp_path_factory):
+    """Pendulum, 1000 offline rows then 400 real-env steps, per --sac.jumpstart."""
+    tmp = tmp_path_factory.mktemp("jumpstart")
+    dataset = _write_pendulum_d4rl(tmp / "pendulum.hdf5")
+    sac = SACConfig(
+        rollouts_per_step=5, updates_per_step=2, rollout_freq=200, offline_env_steps=200
+    )
+    runs = {}
+    for mode in ("full", "model"):
+        _run(
+            tmp / mode,
+            1.0,
+            1.0,
+            400,
+            300,
+            sac=dataclasses.replace(sac, jumpstart=mode),
+            offline_dataset=dataset,
+        )
+        runs[mode] = _events(tmp / mode / "seed_1")
+    return runs
+
+
+@pytest.mark.parametrize("mode", ["full", "model"])
+def test_jumpstart_logs_real_env_steps_and_fits_model_to_offline_rows(
+    jumpstart_runs, mode
+):
+    events = jumpstart_runs[mode]
+    steps = lambda tag: [s for s, _ in events[tag]]
+    assert steps("eval/mean_return") == [0, 200, 400]
+    assert steps("time/model_train_s") == [0, 200, 400]
+    # Step 0 logs validation at init and again after the offline-only update.
+    (s0, before), (s1, after) = events["validation/dynamics_mae"][:2]
+    assert s0 == s1 == 0
+    assert after < 0.5 * before, (before, after)
+
+
+def test_jumpstart_full_trains_sac_on_offline_rows_before_step_0(jumpstart_runs):
+    full, model = jumpstart_runs["full"], jumpstart_runs["model"]
+    for name in ("explore", "eval"):
+        assert [s for s, _ in full[f"sac_{name}/q"]] == [0, 200, 400]
+        assert [s for s, _ in model[f"sac_{name}/q"]] == [200, 400]
+        for frac in ("real_offline_frac", "rollout_offline_frac"):
+            tag = f"sac_{name}/{frac}"
+            # Before any real-env step only offline rows exist; at 200 and 400
+            # they are 1000 of 1200 and 1000 of 1400 rows.
+            assert dict(full[tag]) == pytest.approx(
+                {0: 1.0, 200: 1000 / 1200, 400: 1000 / 1400}, abs=0.03
+            ), tag
+            assert dict(model[tag]) == {200: 0.0, 400: 0.0}, tag
+    # Same seed and eval keys: the step-0 eval scores the pretrained policy in
+    # full, the untrained one in model.
+    assert full["eval/mean_return"][0] != model["eval/mean_return"][0]

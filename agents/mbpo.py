@@ -13,6 +13,11 @@ share the world model, each with its own model buffer of its own rollouts:
 explore trains on ``alpha * r + beta * u(s, a)`` (``u`` the model's uncertainty
 bonus, ``--alpha``/``--beta``) and acts in the real env by sampling; eval trains
 on the task reward ``r`` and is evaluated deterministically (tanh of the mean).
+
+With ``--offline-dataset``, the buffer's first ``size - step`` rows are offline
+data and the first update comes before any real-env step: the model fits them,
+and SAC trains for ``offline_env_steps`` steps' worth (``--sac.jumpstart full``)
+or waits for online data (``model``, whose SAC never samples the offline rows).
 """
 
 import os
@@ -78,9 +83,10 @@ class EnvActionPolicy(nnx.Module):
         return distrax.Transformed(pi, affine), value
 
 
-def _masked_mean_std(x, count):
-    """Per-dim mean and std over the first ``count`` rows of ``x`` (N, d)."""
-    mask = (jnp.arange(x.shape[0]) < count)[:, None]
+def _masked_mean_std(x, lo, count):
+    """Per-dim mean and std over rows [lo, count) of ``x`` (N, d)."""
+    i = jnp.arange(x.shape[0])
+    mask = ((i >= lo) & (i < count))[:, None]
     mean = jnp.mean(x, axis=0, where=mask)
     std = jnp.sqrt(jnp.mean((x - mean) ** 2, axis=0, where=mask))
     return mean, std + 1e-6
@@ -195,7 +201,19 @@ class MBPOAgent:
         n_real = round(cfg.batch_size * cfg.real_ratio)
         n_model = cfg.batch_size - n_real
 
-        def per_learner(model, params, buffer, size, sac_state, mbuf, alpha, beta, key):
+        def per_learner(
+            model,
+            params,
+            buffer,
+            lo,
+            size,
+            n_offline,
+            sac_state,
+            mbuf,
+            alpha,
+            beta,
+            key,
+        ):
             def reward(r, u):
                 return alpha * r + beta * u
 
@@ -231,7 +249,8 @@ class MBPOAgent:
 
             def add_rollouts(actor, mbuf, key):
                 k_start, k_roll = jax.random.split(key)
-                obs0 = buffer.obs[jax.random.randint(k_start, (M,), 0, size)]
+                start = jax.random.randint(k_start, (M,), lo, size)
+                obs0 = buffer.obs[start]
                 keys = jax.random.split(k_roll, M)
                 one = lambda obs, key: rollout(actor, obs, key)
                 C = cfg.rollout_chunk
@@ -259,11 +278,12 @@ class MBPOAgent:
                     "train_reward": tr[2].mean(),
                     "model_reward": r.mean(),
                     "bonus": u.mean(),
+                    "rollout_offline_frac": (start < n_offline).mean(),
                 }
 
             def real_batch(key):
                 k_idx, k_z = jax.random.split(key)
-                idx = jax.random.randint(k_idx, (n_real,), 0, size)
+                idx = jax.random.randint(k_idx, (n_real,), lo, size)
                 obs, action = buffer.obs[idx], buffer.action[idx]
                 x = jax.vmap(model.single_input)(obs, action)
                 z = model.sample_index(k_z, me.samples)
@@ -274,17 +294,18 @@ class MBPOAgent:
                     reward(buffer.raw_reward[idx], u),
                     buffer.info["final_observation"][idx],
                     buffer.terminated[idx].astype(jnp.float32),
-                )
+                ), (idx < n_offline).mean()
 
             def grad_step(mbuf, sac_state, key):
                 k_m, k_r, k_u = jax.random.split(key, 3)
                 idx = jax.random.randint(k_m, (n_model,), 0, mbuf.count)
                 batch = tuple(getattr(mbuf, f)[idx] for f in mbuf._fields[:5])
-                if n_real:
-                    batch = jax.tree.map(
-                        lambda m, r: jnp.concatenate([m, r]), batch, real_batch(k_r)
-                    )
-                return sac.update(sac_state, batch, k_u)
+                if not n_real:
+                    return sac.update(sac_state, batch, k_u)
+                real, offline_frac = real_batch(k_r)
+                batch = jax.tree.map(lambda m, r: jnp.concatenate([m, r]), batch, real)
+                sac_state, metrics = sac.update(sac_state, batch, k_u)
+                return sac_state, {**metrics, "real_offline_frac": offline_frac}
 
             def chunk(carry, key):
                 sac_state, mbuf = carry
@@ -303,16 +324,20 @@ class MBPOAgent:
             )
             return sac_state, mbuf, jax.tree.map(jnp.mean, metrics)
 
-        def per_seed(model_state, params, buffer, size, sac_state, mbuf, key):
+        def per_seed(
+            model_state, params, buffer, lo, size, n_offline, sac_state, mbuf, key
+        ):
             model = nnx.merge(model_def, model_state)
             params = params.replace(model=model)
             keys = jax.random.split(key, self.LEARNERS)
-            in_axes = (None, None, None, None, 0, 0, 0, 0, 0)
+            in_axes = (None, None, None, None, None, None, 0, 0, 0, 0, 0)
             return jax.vmap(per_learner, in_axes=in_axes)(
                 model,
                 params,
                 buffer,
+                lo,
                 size,
+                n_offline,
                 sac_state,
                 mbuf,
                 self.alphas,
@@ -321,13 +346,14 @@ class MBPOAgent:
             )
 
         axes = me.default_params.seed_vmap_axes()
-        return jax.jit(jax.vmap(per_seed, in_axes=(0, axes, 0, None, 0, 0, 0)))
+        in_axes = (0, axes, 0, None, None, None, 0, 0, 0)
+        return jax.jit(jax.vmap(per_seed, in_axes=in_axes))
 
     def update(
         self, agent_state: MBPOState, experience: Experience, key: jax.Array
     ) -> MBPOState:
         val_keys, sac_keys = vsplit(key, 2)
-        step = experience.size
+        step = experience.step
         size = jnp.asarray(experience.size)
         buffer = experience.buffer
 
@@ -353,11 +379,22 @@ class MBPOAgent:
                 val_keys,
             )
 
-        mean, std = jax.vmap(_masked_mean_std, in_axes=(0, None))(buffer.obs, size)
+        n_offline = experience.size - experience.step
+        lo = n_offline if self.cfg.jumpstart == "model" else 0  # first row SAC sees
+        if experience.latest is None:  # jumpstart update, before any real-env step
+            env_steps, sac_env_steps = 0, self.cfg.offline_env_steps
+        else:
+            latest = experience.latest.obs
+            env_steps = sac_env_steps = latest.shape[1] * latest.shape[2]
+        if lo == experience.size or not sac_env_steps:
+            return agent_state  # SAC waits for online data
+
+        mean, std = jax.vmap(_masked_mean_std, in_axes=(0, None, None))(
+            buffer.obs, lo, size
+        )
         set_stats = jax.vmap(self.sac.set_obs_stats, in_axes=(0, None, None))
         sac_state = jax.vmap(set_stats)(agent_state.sac, mean, std)
 
-        env_steps = experience.latest.obs.shape[1] * experience.latest.obs.shape[2]
         every = self.cfg.soft_reset_every
         if self.cfg.soft_reset and step // every > (step - env_steps) // every:
             sac_keys, reset_keys = vsplit(sac_keys, 2)
@@ -368,20 +405,26 @@ class MBPOAgent:
                     frac = float(self.reset_fracs[c])
                     logger.log_scalar(f"sac_{name}/soft_reset", frac, step)
         model_def, model_state = nnx.split(agent_state.models)
-        if env_steps not in self._train_sac:
-            self._train_sac[env_steps] = self._make_train_sac(model_def, env_steps)
+        if sac_env_steps not in self._train_sac:
+            self._train_sac[sac_env_steps] = self._make_train_sac(
+                model_def, sac_env_steps
+            )
         t0 = time.perf_counter()
-        sac_state, model_buffer, metrics = self._train_sac[env_steps](
+        sac_state, model_buffer, metrics = self._train_sac[sac_env_steps](
             model_state,
             self.model_env.default_params,
             buffer,
+            jnp.asarray(lo),
             size,
+            jnp.asarray(n_offline),
             sac_state,
             agent_state.model_buffer,
             sac_keys,
         )
         jax.block_until_ready(metrics)
         log_time(self.loggers, "time/sac_train_s", t0, step)
+        if not n_offline:
+            metrics = {k: v for k, v in metrics.items() if "offline" not in k}
         for b, logger in enumerate(self.loggers):
             for name, c in (("explore", self.EXPLORE), ("eval", self.EVAL)):
                 for k, v in metrics.items():

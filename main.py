@@ -24,7 +24,11 @@ from environments.bsuite.deep_sea import DeepSea
 from logger import ExperimentLogger, log_eval, log_time
 from model_env import ModelEnvironment
 from models.base import head_out_features
-from offline_data import AREA_INDEX, load_offline_transitions
+from offline_data import (
+    AREA_INDEX,
+    load_jumpstart_transitions,
+    load_offline_transitions,
+)
 from plant_env import PlantEnv, PlantEnvParams
 from ppo import make_rollout
 from wrappers import (
@@ -55,8 +59,20 @@ def run_online(
     eval_every,
     checkpoint_every=None,
     seed_dirs=(),
+    offline=None,
 ):
-    """Each iteration: act in the real env, add to the buffer, update the agent."""
+    """Each iteration: act in the real env, add to the buffer, update the agent.
+
+    ``offline`` (unbatched :class:`ppo.Transition`, ``(N, ...)``) jumpstarts the
+    run: it fills the first N buffer rows of every seed and the agent updates on
+    it before the first rollout, so the step-0 eval scores the jumpstarted policy.
+    Online data is appended after it; logging steps count real-env steps only.
+    """
+    if offline is not None and agent.on_policy:
+        raise ValueError(
+            "--offline-dataset needs an agent that learns from the replay buffer; "
+            "an on-policy agent learns from the latest rollout only"
+        )
     key, init_key, reset_key, runner_key = vsplit(seed_keys, 4)
     reset_rng = vsplit(reset_key, rollout_config["NUM_ENVS"]).T  # (B, NUM_ENVS)
     obsv, env_state = jax.vmap(env.reset)(reset_rng, env_params)
@@ -94,7 +110,19 @@ def run_online(
         ),
         sample,
     )
-    size = 0
+    size = 0  # real-env steps; buffer rows [offset, offset + size) are online data
+    offset = 0 if offline is None else offline.obs.shape[0]
+
+    if offline is not None:
+        buffer = prefill(buffer, offline)
+        key, update_key = vsplit(key)
+        agent_state = agent.update(
+            agent_state,
+            Experience(buffer, size=offset, step=0, latest=None, rollout=0),
+            update_key,
+        )
+    # With a jumpstart, update 0 was on the offline data alone.
+    first_rollout_index = int(offline is not None)
 
     @jax.jit
     def append(buffer, batch, ptr):
@@ -119,7 +147,7 @@ def run_online(
         rollout_s = time.perf_counter() - t0
 
         collated = jax.vmap(collate_rollout)(traj_batch)  # (B, T*E, ...)
-        buffer = append(buffer, collated, jnp.asarray(size))
+        buffer = append(buffer, collated, jnp.asarray(offset + size))
         for b, logger in enumerate(loggers):
             logger.log_dataset(seed_slice(collated, b), size)
         prev_size, size = size, size + collated.obs.shape[1]
@@ -133,7 +161,15 @@ def run_online(
 
         key, update_key = vsplit(key)
         agent_state = agent.update(
-            agent_state, Experience(buffer, size, traj_batch, rollout), update_key
+            agent_state,
+            Experience(
+                buffer,
+                size=offset + size,
+                step=size,
+                latest=traj_batch,
+                rollout=first_rollout_index + rollout,
+            ),
+            update_key,
         )
         eval_policy = agent.eval_policy(agent_state)
 
@@ -159,6 +195,40 @@ def run_online(
     return agent_state, size
 
 
+def prefill(buffer, offline):
+    """Write ``offline`` (N, ...) into rows [0, N) of every seed's buffer (B, M, ...).
+
+    Fields an online rollout adds but a dataset lacks (values, log-probs, episode
+    stats) stay zero; the model, RND and reset weights read only the ones set here.
+    """
+    fields = (
+        "obs",
+        "action",
+        "reward",
+        "terminated",
+        "truncated",
+        "raw_obs",
+        "raw_action",
+        "raw_reward",
+    )
+    n = offline.obs.shape[0]
+    if n > buffer.obs.shape[1]:
+        raise ValueError(
+            f"offline dataset ({n}) exceeds buffer ({buffer.obs.shape[1]})"
+        )
+
+    def fill(buf, data):
+        return buf.at[:, :n].set(data.astype(buf.dtype).reshape(n, *buf.shape[2:]))
+
+    info = dict(buffer.info)
+    info["final_observation"] = fill(
+        info["final_observation"], offline.info["final_observation"]
+    )
+    return buffer._replace(
+        info=info, **{f: fill(getattr(buffer, f), getattr(offline, f)) for f in fields}
+    )
+
+
 def run_offline(agent, buffer, loggers, seed_keys, env, env_params, seed_dir, args):
     """One update on the fixed dataset, then plot seed 0."""
     key, init_key = vsplit(seed_keys)
@@ -166,7 +236,9 @@ def run_offline(agent, buffer, loggers, seed_keys, env, env_params, seed_dir, ar
     size = buffer.obs.shape[1]
     key, update_key = vsplit(key)
     agent_state = agent.update(
-        agent_state, Experience(buffer, size, None, 0), update_key
+        agent_state,
+        Experience(buffer, size=size, step=size, latest=None, rollout=0),
+        update_key,
     )
 
     key, eval_keys = vsplit(key)
@@ -323,8 +395,29 @@ def main(args: Args):
         dataset_size = (
             min(10000, total_timesteps) if args.model.name == "blr" else total_timesteps
         )
+        offline = None
+        hparams_offline = {}
+        if args.offline_dataset is not None:
+            print(f"Loading offline dataset: {args.offline_dataset}")
+            offline, behaviour_return = load_jumpstart_transitions(args.offline_dataset)
+            obs_shape, act_shape = offline.obs.shape[1:], offline.action.shape[1:]
+            if obs_shape != obs_space.shape or act_shape != action_space.shape:
+                raise ValueError(
+                    f"{args.offline_dataset} shapes (obs {obs_shape}, action "
+                    f"{act_shape}) do not match {args.env} (obs {obs_space.shape}, "
+                    f"action {action_space.shape})"
+                )
+            n_offline = offline.obs.shape[0]
+            dataset_size += n_offline
+            hparams_offline = {
+                "offline_dataset": args.offline_dataset,
+                "N_offline": n_offline,
+                "behaviour_return": behaviour_return,
+            }
+            print(f"  N={n_offline} | behaviour return {behaviour_return:.1f}")
         log_prefix = args.env
         hparams_run = {
+            **hparams_offline,
             "num_rollouts": num_rollouts,
             "discrete": discrete,
             "action_dim": action_dim,
@@ -451,6 +544,7 @@ def main(args: Args):
                 loggers=loggers,
                 solver=args.solver,
                 rnd_config=rnd_config,
+                clip_obs_to_data=args.clip_obs_to_data,
                 val_data=val_data,
                 debug=(base_env, args.env, seed_dirs[0]) if debug else None,
             )
@@ -473,6 +567,7 @@ def main(args: Args):
             eval_every,
             args.checkpoint_every,
             seed_dirs,
+            offline,
         )
 
     if args.offline or num_rollouts > 0:

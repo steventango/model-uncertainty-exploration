@@ -27,6 +27,7 @@ class Experience(NamedTuple):
 
     buffer: Transition  # (B, N, ...); the first `size` rows are filled
     size: int
+    step: int  # real-env steps; the logging x-axis. size - step rows are offline data
     latest: Transition | None  # (B, T, E, ...) from the latest rollout; None offline
     rollout: int
 
