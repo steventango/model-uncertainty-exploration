@@ -82,6 +82,20 @@ class PPOConfig:
 
 
 @dataclass(frozen=True)
+class SACConfig:
+    """Soft Actor-Critic learner (sac.py). Defaults follow Haarnoja et al. 2018."""
+
+    lr: float = 3e-4
+    hidden_dim: int = 256
+    num_layers: int = 2
+    gamma: float = 0.99
+    tau: float = 0.005
+    batch_size: int = 256
+    init_alpha: float = 1.0
+    target_entropy: float | None = None  # None: -action_dim
+
+
+@dataclass(frozen=True)
 class RNDConfig:
     """Random Network Distillation bonus (--explore-bonus rnd)."""
 
