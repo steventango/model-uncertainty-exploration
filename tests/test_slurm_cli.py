@@ -217,7 +217,7 @@ def test_every_task_builds_main_argv(name):
     exp = EXPERIMENTS[name]
     for task_id in range(exp.num_tasks):
         argv = grid._main_argv(exp, task_id)
-        assert argv[0] == "main.py"
+        assert argv[0] == exp.configs[task_id].script
         assert argv[argv.index("--log-dir") + 1] == str(exp.log_dir(task_id))
 
 
@@ -329,6 +329,7 @@ def fake_cluster(tmp_path):
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "HOME": str(tmp_path),
         "SLURM_SUBMIT_DIR": str(project),
+        "SCRATCH": str(tmp_path / "scratch"),
         "SLURM_TMPDIR": str(tmpdir),
         "SLURM_ARRAY_TASK_ID": "7",
         "GIT_COMMIT": old_commit,

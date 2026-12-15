@@ -1,3 +1,6 @@
+import os
+
+import h5py
 import jax.numpy as jnp
 import minari
 import numpy as np
@@ -88,3 +91,99 @@ def load_offline_transitions(
     )
 
     return transitions, action_space, observation_space, max_ep_len
+
+
+def load_jumpstart_transitions(dataset: str) -> tuple[Transition, float]:
+    """Load ``--offline-dataset``: ``d4rl:<name>`` or an ``.hdf5`` path is a raw
+    D4RL file, anything else a Minari id.
+
+    Returns:
+        transitions: :class:`ppo.Transition` with leaves of shape ``(N, ...)``;
+            ``obs``/``raw_obs``, ``action``/``raw_action``, ``reward``/``raw_reward``,
+            ``terminated``, ``truncated`` and ``info["final_observation"]`` are filled,
+            with the full observation (unlike :func:`load_offline_transitions`).
+        behaviour_return: mean undiscounted return of the dataset's episodes.
+    """
+    if dataset.startswith("d4rl:") or dataset.endswith(".hdf5"):
+        return load_d4rl_transitions(dataset)
+    return load_minari_transitions(dataset)
+
+
+def load_minari_transitions(dataset_id: str) -> tuple[Transition, float]:
+    """A Box-observation Minari dataset; see :func:`load_jumpstart_transitions`."""
+    dataset = minari.load_dataset(dataset_id, download=True)
+    obss, next_obss, actions, rewards, terms, truncs, returns = ([] for _ in range(7))
+    for ep in dataset.iterate_episodes():
+        if len(ep.rewards) == 0:
+            continue
+        ep_obs = np.asarray(ep.observations, dtype=np.float32)  # (T+1, obs_dim)
+        obss.append(ep_obs[:-1])
+        next_obss.append(ep_obs[1:])
+        actions.append(
+            np.asarray(ep.actions, dtype=np.float32).reshape(len(ep_obs) - 1, -1)
+        )
+        rewards.append(np.asarray(ep.rewards, dtype=np.float32))
+        terms.append(np.asarray(ep.terminations, dtype=bool))
+        truncs.append(np.asarray(ep.truncations, dtype=bool))
+        returns.append(float(np.sum(ep.rewards)))
+    transitions = _transitions(
+        *map(np.concatenate, (obss, next_obss, actions, rewards, terms, truncs))
+    )
+    return transitions, float(np.mean(returns))
+
+
+D4RL_DATA_DIR_ENV = "D4RL_DATA_DIR"
+"""Directory holding the raw D4RL hdf5 files (default ``~/data/d4rl_raw``)."""
+
+
+def d4rl_dataset_path(dataset: str) -> str:
+    """``d4rl:halfcheetah-medium-v2`` -> ``$D4RL_DATA_DIR/halfcheetah_medium-v2.hdf5``
+    (the file name D4RL downloads to); a path ending in ``.hdf5`` is used as is."""
+    if dataset.endswith(".hdf5"):
+        return os.path.expanduser(dataset)
+    name = dataset.removeprefix("d4rl:")
+    data_dir = os.path.expanduser(os.environ.get(D4RL_DATA_DIR_ENV, "~/data/d4rl_raw"))
+    base, _, version = name.rpartition("-")
+    # D4RL's own file names: halfcheetah_medium_replay-v2.hdf5
+    for fname in (name, base.replace("-", "_") + "-" + version):
+        path = os.path.join(data_dir, fname + ".hdf5")
+        if os.path.exists(path):
+            return path
+    raise FileNotFoundError(f"No hdf5 for {dataset} in {data_dir}")
+
+
+def load_d4rl_transitions(dataset: str) -> tuple[Transition, float]:
+    """A raw D4RL Gym-MuJoCo v2 hdf5 file (one with ``next_observations``), as
+    ``d4rl.qlearning_dataset`` reads it: ``terminals`` -> terminated, ``timeouts``
+    -> truncated. See :func:`load_jumpstart_transitions`."""
+    with h5py.File(d4rl_dataset_path(dataset), "r") as h:
+        obs = h["observations"][:].astype(np.float32)
+        next_obs = h["next_observations"][:].astype(np.float32)
+        action = h["actions"][:].astype(np.float32)
+        reward = h["rewards"][:].astype(np.float32)
+        term = h["terminals"][:].astype(bool)
+        trunc = h["timeouts"][:].astype(bool)
+    # Behaviour return: undiscounted return of complete episodes.
+    ends = np.flatnonzero(term | trunc)
+    returns = [r.sum() for r in np.split(reward, ends + 1)[: len(ends)]]
+    transitions = _transitions(obs, next_obs, action, reward, term, trunc)
+    return transitions, float(np.mean(returns))
+
+
+def _transitions(obs, next_obs, action, reward, terminated, truncated) -> Transition:
+    obs, next_obs, action, reward = map(jnp.asarray, (obs, next_obs, action, reward))
+    zeros = jnp.zeros(obs.shape[0])
+    return Transition(
+        terminated=jnp.asarray(terminated),
+        truncated=jnp.asarray(truncated),
+        action=action,
+        value=zeros,
+        next_value=zeros,
+        reward=reward,
+        log_prob=zeros,
+        obs=obs,
+        info={"final_observation": next_obs},
+        raw_obs=obs,
+        raw_action=action,
+        raw_reward=reward,
+    )
