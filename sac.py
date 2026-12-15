@@ -101,6 +101,7 @@ class SACState(NamedTuple):
     actor_opt: optax.OptState
     critic_opt: optax.OptState
     alpha_opt: optax.OptState
+    target_entropy: jax.Array  # alpha is tuned toward this policy entropy
 
 
 class SAC:
@@ -142,6 +143,7 @@ class SAC:
             actor_opt=self.tx.init(nnx.state(actor, nnx.Param)),
             critic_opt=self.tx.init(nnx.state(critic, nnx.Param)),
             alpha_opt=self.tx.init(log_alpha),
+            target_entropy=jnp.asarray(self.target_entropy, jnp.float32),
         )
 
     def set_obs_stats(self, s: SACState, mean, std) -> SACState:
@@ -223,9 +225,7 @@ class SAC:
         actor = nnx.merge_state(optax.apply_updates(a_params, upd), a_rest)
 
         def alpha_loss(log_alpha):
-            return -(
-                log_alpha * jax.lax.stop_gradient(logp + self.target_entropy)
-            ).mean()
+            return -(log_alpha * jax.lax.stop_gradient(logp + s.target_entropy)).mean()
 
         g = jax.grad(alpha_loss)(s.log_alpha)
         upd, alpha_opt = self.tx.update(g, s.alpha_opt, s.log_alpha)
@@ -242,6 +242,7 @@ class SAC:
             actor_opt=actor_opt,
             critic_opt=critic_opt,
             alpha_opt=alpha_opt,
+            target_entropy=s.target_entropy,
         )
         metrics = {
             "critic_loss": c_loss,

@@ -3,13 +3,18 @@ import dataclasses
 import gymnax
 import h5py
 import jax
+import jax.numpy as jnp
 import numpy as np
 import orbax.checkpoint as ocp
 import pytest
+from flax import nnx
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
 import main
+from agents.mbpo import inac_pretrain
+from batching import seed_slice
 from config import Args, ENNConfig, SACConfig
+from sac import SAC
 
 
 def _run(tmp_path, alpha, beta, max_steps, update_steps, sac=None, **kwargs):
@@ -167,10 +172,15 @@ def jumpstart_runs(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("jumpstart")
     dataset = _write_pendulum_d4rl(tmp / "pendulum.hdf5")
     sac = SACConfig(
-        rollouts_per_step=5, updates_per_step=2, rollout_freq=200, offline_env_steps=200
+        rollouts_per_step=5,
+        updates_per_step=2,
+        rollout_freq=200,
+        offline_env_steps=200,
+        inac_updates=200,
+        keep_inac_entropy=True,
     )
     runs = {}
-    for mode in ("full", "model"):
+    for mode in ("full", "model", "inac"):
         _run(
             tmp / mode,
             1.0,
@@ -184,7 +194,7 @@ def jumpstart_runs(tmp_path_factory):
     return runs
 
 
-@pytest.mark.parametrize("mode", ["full", "model"])
+@pytest.mark.parametrize("mode", ["full", "model", "inac"])
 def test_jumpstart_logs_real_env_steps_and_fits_model_to_offline_rows(
     jumpstart_runs, mode
 ):
@@ -214,3 +224,88 @@ def test_jumpstart_full_trains_sac_on_offline_rows_before_step_0(jumpstart_runs)
     # Same seed and eval keys: the step-0 eval scores the pretrained policy in
     # full, the untrained one in model.
     assert full["eval/mean_return"][0] != model["eval/mean_return"][0]
+
+
+def test_jumpstart_inac_pretrains_sac_on_offline_rows_then_samples_them_online(
+    jumpstart_runs,
+):
+    full, model, inac = (jumpstart_runs[m] for m in ("full", "model", "inac"))
+    assert [s for s, _ in inac["time/inac_pretrain_s"]] == [0]
+    for name in ("explore", "eval"):
+        for k in ("inac_critic", "inac_actor", "target_entropy"):
+            assert [s for s, _ in inac[f"sac_{name}/{k}"]] == [0], k
+        # No model-rollout SAC training before the first real-env step.
+        assert [s for s, _ in inac[f"sac_{name}/q"]] == [200, 400]
+        for frac in ("real_offline_frac", "rollout_offline_frac"):
+            tag = f"sac_{name}/{frac}"
+            online = {t: v for t, v in full[tag] if t > 0}
+            assert dict(inac[tag]) == pytest.approx(online, abs=0.03), tag
+    assert inac["eval/mean_return"][0] != model["eval/mean_return"][0]
+
+
+def test_inac_pretrain_trains_the_sac_learners_on_the_first_size_rows():
+    """Rows [0, 200): action 0.5, reward 1, one-step episodes. The 800 rows past
+    them (action -0.9, reward -5, obs near 100) are not data."""
+    cfg = SACConfig(hidden_dim=32, inac_updates=1000, inac_tau=0.1)
+    B, L, N, size = 2, 2, 1000, 200
+    keys = jax.random.split(jax.random.key(0), (B, L))
+    is_data = jnp.broadcast_to(jnp.arange(N) < size, (B, N))
+    noise = jax.random.normal(jax.random.key(1), (B, N, 2))
+    obs = jnp.where(is_data[..., None], 10.0 + 5.0 * noise, 100.0 + noise)
+    data = {
+        "obs": obs,
+        "action": jnp.where(is_data, 0.5, -0.9)[..., None],
+        "reward": jnp.where(is_data, 1.0, -5.0),
+        "terminated": jnp.ones((B, N), bool),
+        "next_obs": obs,
+    }
+    sac = SAC(dataclasses.replace(cfg, keep_inac_entropy=True), obs_dim=2, act_dim=1)
+    s = jax.vmap(jax.vmap(sac.init))(keys)
+    s, losses = inac_pretrain(
+        sac, s, data, size, jax.random.split(jax.random.key(2), B)
+    )
+    assert losses["critic"].shape == (B, L)
+    for b in range(B):
+        x = obs[b, :size]
+        for c in range(L):
+            learner = seed_slice(s, (b, c))
+            np.testing.assert_allclose(
+                learner.actor["obs_mean"][...], x.mean(0), rtol=1e-5
+            )
+            pi, _ = sac.actor(learner.actor).dist(x)
+            # On every data state; a fresh actor does on 0-60% of them.
+            assert (
+                pi.log_prob(jnp.full((size, 1), 0.5))
+                > pi.log_prob(jnp.full((size, 1), -0.9))
+            ).all()
+            q1, q2 = nnx.merge(sac.critic_def, learner.critic)(
+                x, jnp.full((size, 1), 0.5)
+            )
+            assert float(jnp.minimum(q1, q2).mean()) == pytest.approx(1.0, abs=0.05)
+            assert float(learner.log_alpha) == pytest.approx(np.log(0.1))
+            # Online SAC continues InAC's Adam state rather than restarting it.
+            for opt in (learner.actor_opt, learner.critic_opt):
+                assert int(opt[0].count) == 1000
+                assert any(
+                    float(jnp.abs(m).max()) > 0 for m in jax.tree.leaves(opt[0].nu)
+                )
+            # keep_inac_entropy: alpha's target is the InAC policy's entropy.
+            _, logp = pi.sample_and_log_prob(seed=jax.random.key(3), sample_shape=50)
+            assert float(learner.target_entropy) == pytest.approx(
+                -float(logp.mean()), abs=0.1
+            )
+
+    sac = SAC(dataclasses.replace(cfg, inac_updates=10), obs_dim=2, act_dim=1)
+    s, _ = inac_pretrain(
+        sac,
+        jax.vmap(jax.vmap(sac.init))(keys),
+        data,
+        size,
+        jax.random.split(jax.random.key(2), B),
+    )
+    np.testing.assert_array_equal(s.target_entropy, -1.0)  # SAC's -act_dim
+
+
+def test_jumpstart_inac_needs_updates():
+    with pytest.raises(ValueError, match="inac-updates"):
+        Args(solver="mbpo", sac=SACConfig(jumpstart="inac", inac_updates=0))
