@@ -151,9 +151,16 @@ class Args:
     eval_every: int | None = None
     checkpoint_every: int | None = None
     uncertainty_threshold: float | None = None
+    # Clip imagined observations to the per-dim range of the replay buffer.
+    clip_obs_to_data: bool = False
     max_steps: int | None = None
     offline: bool = False
     dataset: str = "plant-data/visu-v27"
+    # Transitions collected in --env that prefill the replay buffer: a Minari id
+    # (mujoco/halfcheetah/medium-v0), d4rl:<name> (halfcheetah-medium-v2, read from
+    # $D4RL_DATA_DIR) or an .hdf5 path. The agent updates on them before the first
+    # real-env rollout, then keeps them alongside the online data.
+    offline_dataset: str | None = None
     debug: bool = False
     log_dir: str | None = None
     label: str = ""
@@ -183,6 +190,14 @@ class Args:
                 )
             if not 0 <= self.sac.soft_reset <= 1:
                 raise ValueError("--sac.soft-reset is a fraction in [0, 1]")
+        if self.offline_dataset is not None:
+            if self.offline:
+                raise ValueError("--offline-dataset jumpstarts an online run")
+            if self.model.name != "enn":
+                raise ValueError(
+                    "--offline-dataset needs --model enn (BLR places one RBF "
+                    "center per stored datapoint)"
+                )
 
 
 def candidate_configs(m):
