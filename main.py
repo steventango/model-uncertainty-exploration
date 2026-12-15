@@ -11,6 +11,7 @@ import tyro
 from flax import nnx
 from gymnax.environments import spaces
 
+import agents.mbpo
 import evaluation
 import plotting
 import validation
@@ -347,6 +348,9 @@ def main(args: Args):
         offline=args.offline,
         discrete_obs=discrete_obs,
     )
+    if args.solver == "mbpo":
+        # SAC normalizes obs inside its networks, with buffer statistics.
+        config["NORMALIZE_OBS"] = False
 
     hparams_extra = {}
     rnd_config = args.rnd if args.explore_bonus == "rnd" else None
@@ -414,25 +418,40 @@ def main(args: Args):
             max_steps_in_episode=args.rollout_length,
             uncertainty_threshold=args.uncertainty_threshold,
         )
-        agent = ModelBasedAgent(
-            model_name=args.model.name,
-            model_config=model_config,
-            model_dims=(in_features, obs_dim, out_features, act_dim),
-            predict_reward_terminated=predict_reward_terminated,
-            head=head,
-            ppo_config=config,
-            env=env,
-            env_params=env_params,
-            model_env=_wrap_env(model_env, discrete),
-            reset_source=reset_source,
-            alpha=args.alpha,
-            beta=args.beta,
-            loggers=loggers,
-            solver=args.solver,
-            rnd_config=rnd_config,
-            val_data=val_data,
-            debug=(base_env, args.env, seed_dirs[0]) if debug else None,
-        )
+        if args.solver == "mbpo":
+            agent = agents.mbpo.MBPOAgent(
+                model_name=args.model.name,
+                model_config=model_config,
+                model_dims=(in_features, obs_dim, out_features, act_dim),
+                predict_reward_terminated=predict_reward_terminated,
+                head=head,
+                sac_config=args.sac,
+                env=env,
+                env_params=env_params,
+                model_env=model_env,
+                loggers=loggers,
+                val_data=val_data,
+            )
+        else:
+            agent = ModelBasedAgent(
+                model_name=args.model.name,
+                model_config=model_config,
+                model_dims=(in_features, obs_dim, out_features, act_dim),
+                predict_reward_terminated=predict_reward_terminated,
+                head=head,
+                ppo_config=config,
+                env=env,
+                env_params=env_params,
+                model_env=_wrap_env(model_env, discrete),
+                reset_source=reset_source,
+                alpha=args.alpha,
+                beta=args.beta,
+                loggers=loggers,
+                solver=args.solver,
+                rnd_config=rnd_config,
+                val_data=val_data,
+                debug=(base_env, args.env, seed_dirs[0]) if debug else None,
+            )
 
     if args.offline:
         agent_state, size = run_offline(
