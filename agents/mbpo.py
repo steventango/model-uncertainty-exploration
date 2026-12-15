@@ -121,6 +121,8 @@ class MBPOAgent:
         self.model_env = model_env
         self.alphas = jnp.array([alpha, 1.0])  # indexed by EXPLORE, EVAL
         self.betas = jnp.array([beta, 0.0])
+        both = sac_config.soft_reset_scope == "both"
+        self.reset_fracs = sac_config.soft_reset * jnp.array([1.0, float(both)])
         self.loggers = loggers
         self.val_data = val_data
         self.act_low = tuple(map(float, jnp.broadcast_to(space.low, space.shape)))
@@ -138,6 +140,9 @@ class MBPOAgent:
         )
         self._val_metrics = validation.make_batched_validation_metrics()
         self._train_sac = {}  # jitted per number of real-env steps per update
+        self._soft_reset = jax.jit(
+            jax.vmap(jax.vmap(self.sac.soft_reset), in_axes=(0, None, 0))
+        )
 
     def init(self, key: jax.Array) -> MBPOState:
         sac_key, model_key, rngs_key, val_key = vsplit(key, 4)
@@ -353,6 +358,15 @@ class MBPOAgent:
         sac_state = jax.vmap(set_stats)(agent_state.sac, mean, std)
 
         env_steps = experience.latest.obs.shape[1] * experience.latest.obs.shape[2]
+        every = self.cfg.soft_reset_every
+        if self.cfg.soft_reset and step // every > (step - env_steps) // every:
+            sac_keys, reset_keys = vsplit(sac_keys, 2)
+            reset_keys = vsplit(reset_keys, self.LEARNERS).T
+            sac_state = self._soft_reset(sac_state, self.reset_fracs, reset_keys)
+            for logger in self.loggers:
+                for name, c in (("explore", self.EXPLORE), ("eval", self.EVAL)):
+                    frac = float(self.reset_fracs[c])
+                    logger.log_scalar(f"sac_{name}/soft_reset", frac, step)
         model_def, model_state = nnx.split(agent_state.models)
         if env_steps not in self._train_sac:
             self._train_sac[env_steps] = self._make_train_sac(model_def, env_steps)

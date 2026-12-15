@@ -157,6 +157,25 @@ class SAC:
             actor=put(s.actor), critic=put(s.critic), target=put(s.target)
         )
 
+    def soft_reset(self, s: SACState, frac, key) -> SACState:
+        """Moves the actor, critics and target critics ``frac`` of the way to a
+        fresh init; temperature, optimizer states and obs stats are kept."""
+        fresh = self.init(key)
+
+        def mix(old, new):
+            params, rest = nnx.split_state(old, nnx.Param, ...)
+            new_params, _ = nnx.split_state(new, nnx.Param, ...)
+            params = jax.tree.map(
+                lambda a, b: (1 - frac) * a + frac * b, params, new_params
+            )
+            return nnx.merge_state(params, rest)
+
+        return s._replace(
+            actor=mix(s.actor, fresh.actor),
+            critic=mix(s.critic, fresh.critic),
+            target=mix(s.target, fresh.target),
+        )
+
     def actor(self, actor_state) -> SACActor:
         return nnx.merge(self.actor_def, actor_state)
 
