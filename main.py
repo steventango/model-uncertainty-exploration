@@ -262,6 +262,22 @@ def run_offline(agent, buffer, loggers, seed_keys, env, env_params, seed_dir, ar
     return agent_state, size
 
 
+def make_oracle_step(env, env_name):
+    """(key, ModelEnvState, action, env_params) -> the true next obs, for
+    --oracle-dynamics."""
+    import model_eval
+
+    mujoco = model_eval.make_true_step(env, env_name, batched=False)
+    if mujoco is not None:
+        return lambda key, state, action, env_params: mujoco(state.obs, action)[0]
+
+    def classic(key, state, action, env_params):
+        s = env.get_state(state.obs, state.last_action, state.time, params=env_params)
+        return env.step_env(key, s, action, env_params)[0]
+
+    return classic
+
+
 def main(args: Args):
     B = args.num_seeds
     seeds = args.seed + jnp.arange(B)
@@ -566,6 +582,7 @@ def main(args: Args):
             max_steps_in_episode=args.rollout_length,
             uncertainty_threshold=args.uncertainty_threshold,
             halt_reward=args.halt_reward,
+            true_step=make_oracle_step(env, args.env) if args.oracle_dynamics else None,
         )
         agent = ModelBasedAgent(
             model_name=args.model.name,

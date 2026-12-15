@@ -231,6 +231,10 @@ class Args:
     model_env_mode: Literal["mean", "sample"] = "sample"
     explore_bonus: Literal["std", "eig", "rnd"] = "eig"
     predict_reward_terminated: bool = False
+    # Solver check: model rollouts step the true simulator instead of the learned
+    # model (same starts, horizon, reward and solver); the model still trains and
+    # supplies the exploration bonus.
+    oracle_dynamics: bool = False
     reset_source: Literal["env", "buffer", "init"] = "env"
     rollout_length: int | None = None
     steps_per_rollout: int | None = None

@@ -138,14 +138,14 @@ def _unwrap_physics_env(env):
     return env
 
 
-def make_true_step(env, env_name: str):
+def make_true_step(env, env_name: str, batched: bool = True):
     """obs (N, d), action (N, a) → true (next_obs, reward, terminated), by
     re-simulating in the env's own engine, for the D4RL HalfCheetah (all variants),
     Walker2d and Hopper envs. Their obs is [qpos[1:], qvel] (SinCos: root angle as
     sin/cos), the full physics state except root x, which the dynamics do not depend
     on; the solver warm start is zeroed, as after a reset. Walker2d/Hopper obs clip
     qvel to ±10, so a clipped row's state is not recovered. None when the env does
-    not support it."""
+    not support it. ``batched=False``: the per-row function (obs (d,), action (a,))."""
     base = _unwrap_physics_env(env)
     if base is None or d4rl_body(env_name) is None:
         return None
@@ -166,7 +166,7 @@ def make_true_step(env, env_name: str):
         nxt, _, reward, terminated, _ = base.step_env(None, state, act)
         return nxt, reward, terminated
 
-    return jax.vmap(one)
+    return jax.vmap(one) if batched else one
 
 
 def _rank(v):

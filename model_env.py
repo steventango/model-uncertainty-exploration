@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Any, Literal
 
 import jax
@@ -136,7 +137,10 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         max_steps_in_episode: int | None = None,
         uncertainty_threshold: float | None = None,
         halt_reward: float | None = None,
+        true_step: Callable[..., jax.Array] | None = None,
     ):
+        """``true_step(key, state, action, env_params) -> next obs``: plan on the true dynamics
+        (the solver check); the model still supplies the exploration bonus."""
         if prediction_mode not in ("mean", "sample"):
             raise ValueError(
                 f"prediction_mode must be 'mean' or 'sample', got {prediction_mode!r}"
@@ -160,6 +164,7 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         self._max_steps_override = max_steps_in_episode
         self.uncertainty_threshold = uncertainty_threshold
         self.halt_reward = halt_reward
+        self.true_step = true_step
         self._zero_action = jnp.zeros_like(
             env.action_space(single_env_params).sample(jax.random.key(0))
         )
@@ -245,7 +250,10 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         if not mean:
             key, key_sample = jax.random.split(key)
         y = model.predict_mean(x) if mean else model.predict_sample(x, state.z[0])
-        obs = model.predict_next_obs(x, state.obs, state.z[0], key_sample, mean)
+        if self.true_step is None:
+            obs = model.predict_next_obs(x, state.obs, state.z[0], key_sample, mean)
+        else:
+            obs = self.true_step(key_sample, state, action, params.env_params)
         # NOTE: the "eig" and "std" bonuses are on different scales and are NOT
         # magnitude-matched. "std" is the posterior standard deviation (linear,
         # in normalized output units) while "eig" is ½ log(1 + σ²_ep) nats
@@ -264,7 +272,7 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         obs_space = self._real_env.observation_space(params.env_params)
         if isinstance(obs_space, spaces.Box):
             obs = jnp.clip(obs, obs_space.low, obs_space.high)
-        if params.obs_low is not None:
+        if params.obs_low is not None and self.true_step is None:
             # Keep imagined states inside the observed data range: sampled
             # models extrapolate unboundedly off-data and feed it back as input.
             obs = jnp.clip(obs, params.obs_low, params.obs_high)
