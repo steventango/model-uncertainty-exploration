@@ -110,11 +110,19 @@ class SACConfig:
     model_retain_steps: int = 1000  # model buffer: M * k * this transitions
     # --offline-dataset: "full" adds the offline rows to SAC's real data (rollout
     # starts and real batches); "model" fits only the world model to them, and SAC
-    # samples online rows only.
-    jumpstart: Literal["full", "model"] = "full"
+    # samples online rows only; "inac" pretrains SAC's actor and critics on them
+    # with offline InAC (inac.py, Xiao et al. 2023), then samples them as "full".
+    jumpstart: Literal["full", "model", "inac"] = "full"
     # "full": SAC trains this many real-env steps' worth (rollouts and gradient
     # steps) on the offline data before the first real-env step. 0: none.
     offline_env_steps: int = 10_000
+    # "inac": InAC updates, and InAC's temperature, which also starts SAC's alpha
+    # (0.5: the official InAC HalfCheetah medium-replay value).
+    inac_updates: int = 1_000_000
+    inac_tau: float = 0.5
+    # "inac": SAC tunes alpha toward the InAC policy's entropy on the offline
+    # states instead of target_entropy.
+    keep_inac_entropy: bool = False
     # Shrink and perturb: every soft_reset_every real-env steps, the scoped
     # learners' actor, critics and target critics move soft_reset of the way to
     # a fresh init; temperature and optimizer states are kept. 0: off.
@@ -222,6 +230,8 @@ class Args:
                 )
             if not 0 <= self.sac.soft_reset <= 1:
                 raise ValueError("--sac.soft-reset is a fraction in [0, 1]")
+            if self.sac.jumpstart == "inac" and self.sac.inac_updates < 1:
+                raise ValueError("--sac.jumpstart inac needs --sac.inac-updates >= 1")
         if self.offline_dataset is not None:
             if self.offline:
                 raise ValueError("--offline-dataset jumpstarts an online run")
