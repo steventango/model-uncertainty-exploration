@@ -40,8 +40,8 @@ ln -s "$(readlink -f "$project_root/runs")" "$workdir/runs"
 # it makes SAC's scatter-add gradients ~16x slower.
 export XLA_FLAGS="${XLA_FLAGS:-} --xla_cpu_multi_thread_eigen=false"
 # Raw D4RL hdf5 files for d4rl:<name> datasets (offline_data.d4rl_dataset_path).
-export D4RL_DATA_DIR="${D4RL_DATA_DIR:-/scratch/$(id -un)/data/d4rl_raw}"
-export MODEL_EVAL_COVERAGE_DIR="${MODEL_EVAL_COVERAGE_DIR:-/scratch/$(id -un)/data/coverage}"
+export D4RL_DATA_DIR="${D4RL_DATA_DIR:-${SCRATCH:-/scratch/$(id -un)}/data/d4rl_raw}"
+export MODEL_EVAL_COVERAGE_DIR="${MODEL_EVAL_COVERAGE_DIR:-${SCRATCH:-/scratch/$(id -un)}/data/coverage}"
 
 
 
