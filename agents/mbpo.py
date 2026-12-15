@@ -192,8 +192,15 @@ def inac_pretrain(sac: SAC, s: SACState, data: dict, size: int, key):
         losses = train(agent, optimizers, data, size, key)
         return nnx.state((agent, optimizers)), jax.tree.map(jnp.mean, losses)
 
+    def moments(template, optimizer):
+        # pi and q wrap SAC's own actor and critic, and both sides use
+        # optax.adam(lr): the same leaves in the same order.
+        leaves = jax.tree.leaves(optimizer.opt_state)
+        assert len(leaves) == len(jax.tree.leaves(template))
+        return jax.tree.unflatten(jax.tree.structure(template), leaves)
+
     def finish(s, state, obs, key):
-        agent, _ = nnx.merge(graphdef, state)
+        agent, optimizers = nnx.merge(graphdef, state)
         target_entropy = s.target_entropy
         if cfg.keep_inac_entropy:
             k_idx, k_pi = jax.random.split(key)
@@ -204,6 +211,10 @@ def inac_pretrain(sac: SAC, s: SACState, data: dict, size: int, key):
             actor=nnx.state(agent.pi.actor),
             critic=nnx.state(agent.q.critic),
             target=nnx.state(agent.q_target.critic),
+            # Online SAC continues InAC's Adam moments: with fresh ones it moves
+            # the policy at full step size (returns collapsed in offline_to_online).
+            actor_opt=moments(s.actor_opt, optimizers.pi),
+            critic_opt=moments(s.critic_opt, optimizers.q),
             log_alpha=jnp.full_like(s.log_alpha, jnp.log(cfg.inac_tau)),
             target_entropy=target_entropy,
         )

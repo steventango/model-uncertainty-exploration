@@ -283,6 +283,12 @@ def test_inac_pretrain_trains_the_sac_learners_on_the_first_size_rows():
             )
             assert float(jnp.minimum(q1, q2).mean()) == pytest.approx(1.0, abs=0.05)
             assert float(learner.log_alpha) == pytest.approx(np.log(0.1))
+            # Online SAC continues InAC's Adam state rather than restarting it.
+            for opt in (learner.actor_opt, learner.critic_opt):
+                assert int(opt[0].count) == 1000
+                assert any(
+                    float(jnp.abs(m).max()) > 0 for m in jax.tree.leaves(opt[0].nu)
+                )
             # keep_inac_entropy: alpha's target is the InAC policy's entropy.
             _, logp = pi.sample_and_log_prob(seed=jax.random.key(3), sample_shape=50)
             assert float(learner.target_entropy) == pytest.approx(
