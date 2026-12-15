@@ -34,6 +34,7 @@ import time
 from dataclasses import dataclass
 from typing import Literal
 
+import gymnax
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -178,8 +179,42 @@ def sample(offline, n_off, online, count, key, batch_size):
     )
 
 
+class GymnaxEnv:
+    """A gymnax env with the D4RL env's interface: actions in [-1, 1] rescaled
+    to the env's bounds; step returns (obs, state, reward, terminated,
+    truncated, info) with info["final_observation"], resetting on done."""
+
+    def __init__(self, name):
+        self.env, self.default_params = gymnax.make(name)
+        space = self.env.action_space(self.default_params)
+        self.low, self.high = jnp.asarray(space.low), jnp.asarray(space.high)
+
+    def observation_space(self, params):
+        return self.env.observation_space(params)
+
+    def action_space(self, params):
+        return self.env.action_space(params)
+
+    def reset(self, key, params=None):
+        return self.env.reset(key, params or self.default_params)
+
+    def step(self, key, state, action, params):
+        k_step, k_reset = jax.random.split(key)
+        a = self.low + (action + 1.0) * 0.5 * (self.high - self.low)
+        obs, nxt, r, done, _ = self.env.step_env(k_step, state, a, params)
+        trunc = nxt.time >= params.max_steps_in_episode
+        term = done & ~trunc
+        obs_r, state_r = self.env.reset_env(k_reset, params)
+        pick = lambda x, y: jnp.where(done, x, y)
+        out_obs = pick(obs_r, obs)
+        out_state = jax.tree.map(pick, state_r, nxt)
+        return out_obs, out_state, r, term, trunc, {"final_observation": obs}
+
+
 def main(args: Args):
-    env = make_d4rl_env(args.env)
+    env = (
+        make_d4rl_env(args.env) if args.env.startswith("D4RL-") else GymnaxEnv(args.env)
+    )
     params = env.default_params
     obs_dim = env.observation_space(params).shape[0]
     act_dim = env.action_space(params).shape[0]

@@ -516,6 +516,7 @@ eigsuff_classic = Experiment(
     description="EIG sufficiency on Pendulum / MountainCarContinuous: {MBPO, MB-PPO} x {R,R+EIG,EIG} + coverage",
 )
 
+
 # Reruns without GPU determinism (run.sbatch used to force it: SAC ran ~16x
 # slower and every MBPO task above hit its time limit).
 eigsuff_d4rl_mbpo_nd = dataclasses.replace(
@@ -562,6 +563,30 @@ eigsuff_o2o = Experiment(
     memory_gb=64,
     vram_gb=20,
     description="EIG sufficiency baselines: SAC (scratch, prefilled), InAC, SAC-from-InAC on medium-replay",
+)
+
+# SAC on real data for the classic envs: the model-free reference for the
+# classic MBPO/PPO arms (same step budgets, 10 seeds like eigsuff_classic).
+eigsuff_sac_classic = Experiment(
+    name="eigsuff_sac_classic",
+    configs=tuple(
+        dataclasses.replace(
+            _eig_o2o("sac", env, None),
+            overrides=(
+                ("env", env),
+                ("algo", "sac"),
+                ("online_steps", steps),
+                ("random_steps", 1000),
+                ("eval_every", 1000),
+            ),
+        )
+        for env, steps in EIG_CLASSIC_STEPS.items()
+    ),
+    num_seeds=10,
+    time_limit="3:00:00",
+    memory_gb=32,
+    vram_gb=10,
+    description="EIG sufficiency baseline: SAC from scratch on Pendulum and MountainCarContinuous",
 )
 
 # test experiment for launcher equivalence
@@ -626,5 +651,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_o2o,
         eigsuff_d4rl_mbpo_nd,
         eigsuff_classic_mbpo_nd,
+        eigsuff_sac_classic,
     )
 }
