@@ -1,6 +1,7 @@
 """SLURM queue helpers."""
 
 import re
+import shlex
 import subprocess
 
 # One array task per line, as `[<cluster>: ]<job name>,<array job id>_<task id>`.
@@ -14,18 +15,20 @@ class QueueCheckFailed(RuntimeError):
 
 def active_task_ids(job_names: set[str]) -> set[int]:
     """Array task ids of `job_names` queued or running on every cluster cluv is connected to."""
-    cmd = [
-        "cluv",
-        "sh",
-        "squeue",
-        "--me",
-        "-r",  # one line per array task, so pending arrays aren't shown as 123_[0-9]
-        "-h",
-        "-n",
-        ",".join(sorted(job_names)),
-        "-o",
-        "%j,%i",
-    ]
+    squeue = shlex.join(
+        [
+            "squeue",
+            "--me",
+            "-r",  # one line per array task, so pending arrays aren't shown as 123_[0-9]
+            "-h",
+            "-n",
+            ",".join(sorted(job_names)),
+            "-o",
+            "%j,%i",
+        ]
+    )
+    # A login shell: killarney only puts squeue on PATH there.
+    cmd = ["cluv", "sh", f"bash -lc {shlex.quote(squeue)}"]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, check=True)
     except (FileNotFoundError, subprocess.CalledProcessError) as error:
