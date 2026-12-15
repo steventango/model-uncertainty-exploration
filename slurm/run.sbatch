@@ -37,6 +37,8 @@ uv sync --frozen --directory "$workdir"
 ln -s "$(readlink -f "$project_root/runs")" "$workdir/runs"
 
 export XLA_FLAGS="--xla_gpu_deterministic_ops=true --xla_cpu_multi_thread_eigen=false"
+# Raw D4RL hdf5 files for --offline-dataset d4rl:<name> (offline_data.d4rl_dataset_path).
+export D4RL_DATA_DIR="${D4RL_DATA_DIR:-/scratch/${USER}/data/d4rl_raw}"
 
 
 
