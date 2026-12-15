@@ -172,7 +172,7 @@ def main(args):
     )
     H = fig.get_figheight()
     fig.subplots_adjust(
-        left=0.085,
+        left=0.105,
         right=0.995,
         bottom=0.6 / H,
         top=1 - 1.25 / H,
