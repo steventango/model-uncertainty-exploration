@@ -42,6 +42,14 @@ def reset_weights(
     return w / w.sum(axis=-1, keepdims=True)
 
 
+def data_obs_bounds(obs: jnp.ndarray, count: jnp.ndarray | int):
+    """Per-dim min/max over the first ``count`` rows of ``obs`` ``(..., N, obs_dim)``."""
+    valid = (jnp.arange(obs.shape[-2]) < count)[:, None]
+    low = jnp.min(obs, axis=-2, where=valid, initial=jnp.inf)
+    high = jnp.max(obs, axis=-2, where=valid, initial=-jnp.inf)
+    return low, high
+
+
 @struct.dataclass
 class ModelEnvState(environment.EnvState):
     obs: jnp.ndarray
@@ -61,6 +69,9 @@ class ModelEnvParams:
     beta: float = 0.0
     init_obs: jnp.ndarray | None = None  # per-seed replay buffer obs, (N, obs_dim)
     init_weights: jnp.ndarray | None = None  # per-seed reset sampling weights, (N,)
+    # per-seed observed obs range, (obs_dim,) each; clips imagined obs when set
+    obs_low: jnp.ndarray | None = None
+    obs_high: jnp.ndarray | None = None
 
     def unbatched(self) -> "ModelEnvParams":
         return self.replace(env_params=seed_slice(self.env_params, 0))
@@ -77,6 +88,8 @@ class ModelEnvParams:
             beta=None,
             init_obs=0,
             init_weights=0,
+            obs_low=0,
+            obs_high=0,
         )
 
     def config_vmap_axes(self) -> "ModelEnvParams":
@@ -90,6 +103,8 @@ class ModelEnvParams:
             beta=0,
             init_obs=None,
             init_weights=None,
+            obs_low=None,
+            obs_high=None,
         )
 
 
@@ -220,6 +235,10 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         obs_space = self._real_env.observation_space(params.env_params)
         if isinstance(obs_space, spaces.Box):
             obs = jnp.clip(obs, obs_space.low, obs_space.high)
+        if params.obs_low is not None:
+            # Keep imagined states inside the observed data range: sampled
+            # models extrapolate unboundedly off-data and feed it back as input.
+            obs = jnp.clip(obs, params.obs_low, params.obs_high)
         if self.explore_bonus == "rnd":
             # Novelty of the predicted next observation.
             r_intrinsic = params.rnd(obs)
