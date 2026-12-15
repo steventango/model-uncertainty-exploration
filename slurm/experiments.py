@@ -577,6 +577,195 @@ eigsuff_sac_classic = Experiment(
     description="EIG sufficiency baseline: SAC from scratch on Pendulum and MountainCarContinuous",
 )
 
+# D4RL HalfCheetah (exact MuJoCo 2.1.0 physics, environments/d4rl_remote.py):
+# offline-dataset warm start on the 5 standard v2 datasets + scratch, 100k real
+# steps, 5 seeds vmapped per task, eval every 5k steps x 10 episodes (mean action).
+#   ours:    --solver mbpo (SAC on ENN model rollouts, alpha 1 beta 1 EIG),
+#            model-only jumpstart (dataset trains the model; SAC buffer online-only)
+#   sac:     SAC, auto temperature, buffer prefilled with the dataset (no pretraining)
+#   sacinac: SAC fine-tuning 1M-update offline InAC (arXiv 2505.00913's SAC baseline)
+#   inac:    1M-update offline InAC, then InAC fine-tuning (2505.00913 without AJS)
+# InAC tau: official inac_pytorch HalfCheetah commands (expert 0.01, medexp 0.1,
+# medium 0.33, medrep 0.5); random is not listed there: 0.5, our choice.
+D4RL_HC_DATASETS = ("random", "medium", "medium-replay", "medium-expert", "expert")
+D4RL_HC_INAC_TAU = {
+    "random": 0.5,
+    "medium": 0.33,
+    "medium-replay": 0.5,
+    "medium-expert": 0.1,
+    "expert": 0.01,
+    # full-replay: not in the official commands either; 0.5 (as medium-replay,
+    # the closest dataset: a SAC run's whole replay buffer), our choice.
+    "full-replay": 0.5,
+}
+_D4RL_OURS = (
+    ("solver", "mbpo"),
+    ("steps_per_rollout", 250),
+    # MBPO default G=20, not 40: the Vulcan probe took 71s per 250-step rollout
+    # at G=40 with 5 seeds (61s SAC), about 8h per 100k steps.
+    ("sac.updates_per_step", 20),
+    ("sac.target_entropy", -3),
+    ("clip_obs_to_data", True),
+    ("max_steps", 100_000),
+    ("eval_every", 5000),
+    ("eval_episodes", 10),
+    ("model.epinet.learnable_hidden_dim", 128),
+)
+
+
+def _d4rl_ours(ds):
+    data = (
+        ()
+        if ds is None
+        else (
+            ("offline_dataset", f"d4rl:halfcheetah-{ds}-v2"),
+            ("sac.jumpstart", "model"),
+        )
+    )
+    return RunConfig(
+        env="D4RL-HalfCheetah",
+        alpha=1.0,
+        beta=1.0,
+        mode="sample",
+        bonus="eig",
+        label=f"ours_{ds or 'scratch'}",
+        overrides=_D4RL_OURS + data,
+    )
+
+
+def _d4rl_baseline(algo, ds):
+    data = () if ds is None else (("dataset", f"d4rl:halfcheetah-{ds}-v2"),)
+    if ds is not None and algo != "sac":  # InAC's tau; plain SAC: one initial alpha
+        data += (("tau", D4RL_HC_INAC_TAU[ds]),)
+    name = {"sac": "sac", "sac_from_inac": "sacinac", "inac": "inac"}[algo]
+    return RunConfig(
+        env="D4RL-HalfCheetah",
+        alpha=0.0,
+        beta=0.0,
+        mode="-",
+        model="-",
+        label=f"{name}_{ds or 'scratch'}",
+        script="offline_to_online.py",
+        overrides=(("algo", algo), ("online_steps", 100_000)) + data,
+    )
+
+
+d4rl_halfcheetah_o2o = Experiment(
+    name="d4rl_halfcheetah_o2o",
+    configs=(
+        *(_d4rl_ours(ds) for ds in (*D4RL_HC_DATASETS, None)),
+        *(_d4rl_baseline("sac", ds) for ds in (*D4RL_HC_DATASETS, None)),
+        *(_d4rl_baseline("sac_from_inac", ds) for ds in D4RL_HC_DATASETS),
+        *(_d4rl_baseline("inac", ds) for ds in D4RL_HC_DATASETS),
+    ),
+    num_seeds=5,
+    time_limit="8:00:00",  # ours ~4.5h at G=20; baselines submitted at 1h/2h
+    memory_gb=64,
+    vram_gb=48,
+    description=(
+        "D4RL HalfCheetah v2 (MuJoCo 2.1.0) 100k steps: ours / SAC prefilled / "
+        "SAC from InAC / InAC x 5 datasets (+ scratch for ours, SAC)"
+    ),
+)
+
+
+def _d4rl_full(variant, ds):
+    """Full jumpstart (offline data trains the model and both SAC learners).
+    Explore learner reward alpha*r + beta*EIG."""
+    weights = {"ours": (1.0, 1.0), "mbpo": (1.0, 0.0), "eigonly": (0.0, 1.0)}
+    alpha, beta = weights[variant]
+    data = (
+        ()
+        if ds is None
+        else (
+            ("offline_dataset", f"d4rl:halfcheetah-{ds}-v2"),
+            ("sac.jumpstart", "full"),
+        )
+    )
+    return RunConfig(
+        env="D4RL-HalfCheetah",
+        alpha=alpha,
+        beta=beta,
+        mode="sample",
+        bonus="eig",
+        label=f"{variant}full_{ds or 'scratch'}",
+        overrides=_D4RL_OURS + data,
+    )
+
+
+# Full-jumpstart agent (ours) and its baselines: MBPO without EIG, and an
+# explore learner that maximises EIG only. Non-deterministic XLA: ~1h/task.
+# The 24 GB local 4090 runs out of memory with 5 seeds on the 1M-2M-row datasets.
+d4rl_halfcheetah_full = Experiment(
+    name="d4rl_halfcheetah_full",
+    configs=(
+        # ours (alpha 1, beta 1) medium-replay ran locally (4090, 5 seeds)
+        *(
+            _d4rl_full("ours", ds)
+            for ds in (None, *D4RL_HC_DATASETS)
+            if ds != "medium-replay"
+        ),
+        *(
+            _d4rl_full(v, ds)
+            for v in ("mbpo", "eigonly")
+            for ds in (None, *D4RL_HC_DATASETS)
+        ),
+    ),
+    num_seeds=5,
+    time_limit="3:00:00",
+    memory_gb=64,
+    vram_gb=48,
+    description=(
+        "D4RL HalfCheetah v2 100k steps, full jumpstart: ours (alpha 1, beta 1), MBPO "
+        "(1, 0) and EIG-only explore (0, 1) x scratch + 5 datasets"
+    ),
+)
+
+
+def _d4rl_inacjs(ds):
+    """InAC+MBPO (R+EIG): InAC pretrains both SAC learners (tau per dataset) and
+    SAC keeps the InAC policy's entropy as its target. Rollouts chunked as in
+    the local 4090 runs (equal up to float rounding)."""
+    return RunConfig(
+        env="D4RL-HalfCheetah",
+        alpha=1.0,
+        beta=1.0,
+        mode="sample",
+        bonus="eig",
+        label=f"inacjsent_{ds}",
+        overrides=_D4RL_OURS
+        + (
+            ("offline_dataset", f"d4rl:halfcheetah-{ds}-v2"),
+            ("sac.jumpstart", "inac"),
+            ("sac.inac_tau", D4RL_HC_INAC_TAU[ds]),
+            ("sac.keep_inac_entropy", True),
+            ("sac.rollout_chunk", 10_000),
+        ),
+    )
+
+
+# halfcheetah-full-replay-v2 (1M transitions, a SAC run's replay buffer,
+# returns -638 to 8291): ours and every baseline, 5 seeds.
+d4rl_halfcheetah_fullreplay = Experiment(
+    name="d4rl_halfcheetah_fullreplay",
+    configs=(
+        _d4rl_inacjs("full-replay"),
+        *(_d4rl_full(v, "full-replay") for v in ("ours", "mbpo", "eigonly")),
+        _d4rl_baseline("inac", "full-replay"),
+        _d4rl_baseline("sac_from_inac", "full-replay"),
+        _d4rl_baseline("sac", "full-replay"),
+    ),
+    num_seeds=5,
+    time_limit="3:00:00",
+    memory_gb=64,
+    vram_gb=48,
+    description=(
+        "D4RL HalfCheetah full-replay-v2 100k steps: InAC+MBPO (R+EIG), MBPO (R+EIG), "
+        "MBPO (R), MBPO (EIG), InAC, InAC+SAC, SAC"
+    ),
+)
+
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -638,5 +827,8 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_classic,
         eigsuff_o2o,
         eigsuff_sac_classic,
+        d4rl_halfcheetah_o2o,
+        d4rl_halfcheetah_full,
+        d4rl_halfcheetah_fullreplay,
     )
 }
