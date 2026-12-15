@@ -25,7 +25,7 @@ COLUMNS = [
     ("D4RL-Walker2d", "scratch", "Walker2d Scratch"),
     ("D4RL-Walker2d", "mr", "Walker2d Medium-Replay"),
     ("Pendulum-v1", "scratch", "Pendulum (return)"),
-    ("MountainCarContinuous-v0", "scratch", "MountainCar (return)"),
+    ("MountainCarContinuous-v0", "scratch", "MountainCarContinuous (return)"),
 ]
 # (tag, y label, normalize D4RL returns, log scale)
 ROWS = [
