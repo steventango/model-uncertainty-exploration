@@ -108,6 +108,13 @@ class SACConfig:
     updates_per_step: int = 20  # G, SAC gradient steps per real-env step
     real_ratio: float = 0.05  # share of each SAC batch from real data
     model_retain_steps: int = 1000  # model buffer: M * k * this transitions
+    # --offline-dataset: "full" adds the offline rows to SAC's real data (rollout
+    # starts and real batches); "model" fits only the world model to them, and SAC
+    # samples online rows only.
+    jumpstart: Literal["full", "model"] = "full"
+    # "full": SAC trains this many real-env steps' worth (rollouts and gradient
+    # steps) on the offline data before the first real-env step. 0: none.
+    offline_env_steps: int = 10_000
     # Shrink and perturb: every soft_reset_every real-env steps, the scoped
     # learners' actor, critics and target critics move soft_reset of the way to
     # a fresh init; temperature and optimizer states are kept. 0: off.
