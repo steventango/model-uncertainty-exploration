@@ -70,10 +70,20 @@ def normalize(env, x):
     return np.asarray(x)
 
 
+def cache_fresh(ev):
+    """The event file's cache exists and postdates the file's last write. ctime too:
+    rsync -a keeps the source mtime, which can predate a cache of a partial copy."""
+    cache = ev + ".scalars.pkl"
+    if not os.path.exists(cache):
+        return False
+    st = os.stat(ev)
+    return os.path.getmtime(cache) >= max(st.st_mtime, st.st_ctime)
+
+
 def load_events(ev):
     """{tag: [(step, value)]} for one event file, cached beside it."""
     cache = ev + ".scalars.pkl"
-    if os.path.exists(cache) and os.path.getmtime(cache) >= os.path.getmtime(ev):
+    if cache_fresh(ev):
         with open(cache, "rb") as f:
             return thin(pickle.load(f))
     ea = EventAccumulator(

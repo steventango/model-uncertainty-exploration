@@ -19,7 +19,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.ticker import MaxNLocator
-from plot_eigsuff import EXPERIMENTS, load_events, normalize
+from plot_eigsuff import EXPERIMENTS, cache_fresh, load_events, normalize
 
 COLUMNS = [
     ("D4RL-HalfCheetah", "scratch", "HalfCheetah Scratch"),
@@ -72,11 +72,7 @@ def refresh_caches(runs, workers):
         ev
         for exp in EXPERIMENTS
         for ev in glob.glob(os.path.join(runs, exp, "task_*", "seed_*", "events.*"))
-        if not ev.endswith(".pkl")
-        and (
-            not os.path.exists(ev + ".scalars.pkl")
-            or os.path.getmtime(ev + ".scalars.pkl") < os.path.getmtime(ev)
-        )
+        if not ev.endswith(".pkl") and not cache_fresh(ev)
     ]
     if stale:
         print(f"caching {len(stale)} event files")
