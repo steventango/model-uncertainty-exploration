@@ -4,6 +4,8 @@ import gymnax
 import jax
 import jax.numpy as jnp
 import numpy as np
+from flax import nnx
+from pytest import approx
 
 from config import SACConfig
 from sac import SAC, SACPolicy
@@ -139,3 +141,40 @@ def test_vmapped_learners_match_individual_runs():
     obs = batches[0][0]
     mu = jax.vmap(lambda a: sac.actor(a).dist(obs)[1])(batched.actor)
     assert not np.allclose(mu[0], mu[1])
+
+
+def params(state):
+    leaves = jax.tree.leaves(nnx.state(state, nnx.Param))
+    return jnp.concatenate([x.ravel() for x in leaves])
+
+
+def test_soft_reset_moves_networks_frac_toward_a_fresh_init():
+    sac = SAC(SACConfig(hidden_dim=32), obs_dim=2, act_dim=2)
+    s = sac.init(jax.random.key(0))
+    s = sac.set_obs_stats(s, jnp.full(2, OBS_MEAN), jnp.full(2, OBS_SCALE))
+    for k in jax.random.split(jax.random.key(1), 20):
+        s, _ = sac.update(s, bandit_batch(k, 64), k)
+    key = jax.random.key(2)
+    fresh = sac.init(key)
+
+    reset = sac.soft_reset(s, 0.3, key)
+    for net in ("actor", "critic", "target"):
+        before, after, init = (params(getattr(x, net)) for x in (s, reset, fresh))
+        dist = float(jnp.linalg.norm(init - before))
+        assert dist > 1.0
+        assert float(jnp.linalg.norm(after - before)) == approx(0.3 * dist)
+        assert float(jnp.linalg.norm(after - init)) == approx(0.7 * dist)
+        stats = nnx.state(getattr(reset, net), nnx.Not(nnx.Param))
+        jax.tree.map(
+            np.testing.assert_array_equal,
+            stats,
+            nnx.state(getattr(s, net), nnx.Not(nnx.Param)),
+        )
+    kept = ("log_alpha", "actor_opt", "critic_opt", "alpha_opt")
+    jax.tree.map(
+        np.testing.assert_array_equal,
+        [getattr(reset, f) for f in kept],
+        [getattr(s, f) for f in kept],
+    )
+
+    jax.tree.map(np.testing.assert_array_equal, sac.soft_reset(s, 0.0, key), s)
