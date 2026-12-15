@@ -217,7 +217,7 @@ def test_every_task_builds_main_argv(name):
     exp = EXPERIMENTS[name]
     for task_id in range(exp.num_tasks):
         argv = grid._main_argv(exp, task_id)
-        assert argv[0] == "main.py"
+        assert argv[0] == exp.configs[task_id].script
         assert argv[argv.index("--log-dir") + 1] == str(exp.log_dir(task_id))
 
 

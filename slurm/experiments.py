@@ -1,3 +1,4 @@
+import dataclasses
 from itertools import product
 
 from slurm.grid import CLASSIC_ENVS, Experiment, RunConfig, sweep
@@ -515,6 +516,17 @@ eigsuff_classic = Experiment(
     description="EIG sufficiency on Pendulum / MountainCarContinuous: {MBPO, MB-PPO} x {R,R+EIG,EIG} + coverage",
 )
 
+# Reruns without GPU determinism (run.sbatch used to force it: SAC ran ~16x
+# slower and every MBPO task above hit its time limit).
+eigsuff_d4rl_mbpo_nd = dataclasses.replace(
+    eigsuff_d4rl_mbpo, name="eigsuff_d4rl_mbpo_nd"
+)
+eigsuff_classic_mbpo_nd = dataclasses.replace(
+    eigsuff_classic,
+    name="eigsuff_classic_mbpo_nd",
+    configs=[c for c in eigsuff_classic.configs if ("solver", "mbpo") in c.overrides],
+)
+
 
 def _eig_o2o(algo, env, data):
     ov = (("env", env), ("algo", algo), ("online_steps", 100_000))
@@ -612,5 +624,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_d4rl_ppo,
         eigsuff_classic,
         eigsuff_o2o,
+        eigsuff_d4rl_mbpo_nd,
+        eigsuff_classic_mbpo_nd,
     )
 }

@@ -36,7 +36,9 @@ uv sync --frozen --directory "$workdir"
 # runs/ is gitignored, so the clone lacks it; point it at the shared results dir.
 ln -s "$(readlink -f "$project_root/runs")" "$workdir/runs"
 
-export XLA_FLAGS="--xla_gpu_deterministic_ops=true --xla_cpu_multi_thread_eigen=false"
+# GPU determinism is opt-in (export XLA_FLAGS=--xla_gpu_deterministic_ops=true):
+# it makes SAC's scatter-add gradients ~16x slower.
+export XLA_FLAGS="${XLA_FLAGS:-} --xla_cpu_multi_thread_eigen=false"
 # Raw D4RL hdf5 files for d4rl:<name> datasets (offline_data.d4rl_dataset_path).
 export D4RL_DATA_DIR="${D4RL_DATA_DIR:-/scratch/$(id -un)/data/d4rl_raw}"
 export MODEL_EVAL_COVERAGE_DIR="${MODEL_EVAL_COVERAGE_DIR:-/scratch/$(id -un)/data/coverage}"
