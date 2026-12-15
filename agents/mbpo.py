@@ -37,6 +37,7 @@ from batching import seed_slice, vsplit
 from config import SACConfig
 from logger import ExperimentLogger, log_time, log_validation
 from model_env import ModelEnvironment, ModelEnvState
+from model_eval import ModelEvaluator
 from models import make_batched_model, make_batched_rngs, make_batched_train_model
 from models.base import WorldModel
 from ppo import unstack_train_state
@@ -114,6 +115,7 @@ class MBPOAgent:
         beta: float,
         loggers: list[ExperimentLogger],
         val_data=None,
+        model_eval: ModelEvaluator | None = None,
     ):
         space = env.action_space(seed_slice(env_params, 0))
         if not isinstance(space, spaces.Box):
@@ -131,6 +133,7 @@ class MBPOAgent:
         self.reset_fracs = sac_config.soft_reset * jnp.array([1.0, float(both)])
         self.loggers = loggers
         self.val_data = val_data
+        self.model_eval = model_eval
         self.act_low = tuple(map(float, jnp.broadcast_to(space.low, space.shape)))
         self.act_high = tuple(map(float, jnp.broadcast_to(space.high, space.shape)))
         self.to_env = _env_affine(self.act_low, self.act_high)
@@ -356,6 +359,10 @@ class MBPOAgent:
         step = experience.step
         size = jnp.asarray(experience.size)
         buffer = experience.buffer
+        ev = self.model_eval
+        eval_due = ev is not None and ev.due(experience)
+        if eval_due:
+            ev.online(self.loggers, agent_state.models, experience, val_keys[0])
 
         t0 = time.perf_counter()
         history = self._train_model(
@@ -378,6 +385,8 @@ class MBPOAgent:
                 step,
                 val_keys,
             )
+        if eval_due:
+            ev.heldout_sets(self.loggers, agent_state.models, val_keys[0], step)
 
         n_offline = experience.size - experience.step
         lo = n_offline if self.cfg.jumpstart == "model" else 0  # first row SAC sees
@@ -404,6 +413,10 @@ class MBPOAgent:
                 for name, c in (("explore", self.EXPLORE), ("eval", self.EVAL)):
                     frac = float(self.reset_fracs[c])
                     logger.log_scalar(f"sac_{name}/soft_reset", frac, step)
+        if eval_due:  # this round's rollout starts and policies
+            self._eval_rollouts(
+                agent_state.models, buffer, lo, size, sac_state, val_keys[0], step
+            )
         model_def, model_state = nnx.split(agent_state.models)
         if sac_env_steps not in self._train_sac:
             self._train_sac[sac_env_steps] = self._make_train_sac(
@@ -430,6 +443,20 @@ class MBPOAgent:
                 for k, v in metrics.items():
                     logger.log_scalar(f"sac_{name}/{k}", float(v[b, c]), step)
         return agent_state._replace(sac=sac_state, model_buffer=model_buffer)
+
+    def _eval_rollouts(self, models, buffer, lo, size, sac_state, key, step):
+        """Scores the model on rollout start states (uniform over SAC's buffer rows,
+        as the rollouts draw them) with each learner's stochastic policy action."""
+        k_idx, k_act = jax.random.split(key)
+        idx = jax.random.randint(k_idx, (self.model_eval.cfg.rollouts,), lo, size)
+        obs = buffer.obs[:, idx]  # (B, n, d)
+        act_fn = jax.vmap(self.sac.act, in_axes=(0, 0, None))
+        for name, c in (("explore", self.EXPLORE), ("eval", self.EVAL)):
+            actor = jax.tree.map(lambda x, c=c: x[:, c], sac_state.actor)
+            act = self.to_env.forward(act_fn(actor, obs, jax.random.fold_in(k_act, c)))
+            self.model_eval.rollouts(
+                self.loggers, models, obs, act, key, step, f"rollout_{name}"
+            )
 
     def save(self, agent_state: MBPOState, seed_dir: str, b: int) -> None:
         checkpointer = ocp.StandardCheckpointer()

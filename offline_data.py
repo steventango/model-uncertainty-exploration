@@ -93,9 +93,12 @@ def load_offline_transitions(
     return transitions, action_space, observation_space, max_ep_len
 
 
-def load_jumpstart_transitions(dataset: str) -> tuple[Transition, float]:
+def load_jumpstart_transitions(
+    dataset: str, exclude_heldout: int = 0
+) -> tuple[Transition, float]:
     """Load ``--offline-dataset``: ``d4rl:<name>`` or an ``.hdf5`` path is a raw
-    D4RL file, anything else a Minari id.
+    D4RL file, anything else a Minari id. ``exclude_heldout``: see
+    :func:`load_d4rl_transitions` (Minari datasets have no held-out rows).
 
     Returns:
         transitions: :class:`ppo.Transition` with leaves of shape ``(N, ...)``;
@@ -105,7 +108,7 @@ def load_jumpstart_transitions(dataset: str) -> tuple[Transition, float]:
         behaviour_return: mean undiscounted return of the dataset's episodes.
     """
     if dataset.startswith("d4rl:") or dataset.endswith(".hdf5"):
-        return load_d4rl_transitions(dataset)
+        return load_d4rl_transitions(dataset, exclude_heldout)
     return load_minari_transitions(dataset)
 
 
@@ -152,10 +155,22 @@ def d4rl_dataset_path(dataset: str) -> str:
     raise FileNotFoundError(f"No hdf5 for {dataset} in {data_dir}")
 
 
-def load_d4rl_transitions(dataset: str) -> tuple[Transition, float]:
+def heldout_indices(n_rows: int, n: int, seed: int = 0) -> np.ndarray:
+    """The (sorted) rows of an ``n_rows``-row hdf5 file that model_eval.py holds out
+    for evaluation."""
+    rng = np.random.default_rng(seed)
+    return np.sort(rng.choice(n_rows, size=min(n, n_rows), replace=False))
+
+
+def load_d4rl_transitions(
+    dataset: str, exclude_heldout: int = 0
+) -> tuple[Transition, float]:
     """A raw D4RL Gym-MuJoCo v2 hdf5 file (one with ``next_observations``), as
     ``d4rl.qlearning_dataset`` reads it: ``terminals`` -> terminated, ``timeouts``
-    -> truncated. See :func:`load_jumpstart_transitions`."""
+    -> truncated. See :func:`load_jumpstart_transitions`.
+
+    ``exclude_heldout``: drop the ``heldout_indices(n_rows, exclude_heldout)`` rows,
+    the ones model_eval.py scores models on. The behaviour return counts them."""
     with h5py.File(d4rl_dataset_path(dataset), "r") as h:
         obs = h["observations"][:].astype(np.float32)
         next_obs = h["next_observations"][:].astype(np.float32)
@@ -166,7 +181,12 @@ def load_d4rl_transitions(dataset: str) -> tuple[Transition, float]:
     # Behaviour return: undiscounted return of complete episodes.
     ends = np.flatnonzero(term | trunc)
     returns = [r.sum() for r in np.split(reward, ends + 1)[: len(ends)]]
-    transitions = _transitions(obs, next_obs, action, reward, term, trunc)
+    rows = (obs, next_obs, action, reward, term, trunc)
+    if exclude_heldout:
+        keep = np.ones(len(obs), bool)
+        keep[heldout_indices(len(obs), exclude_heldout)] = False
+        rows = tuple(x[keep] for x in rows)
+    transitions = _transitions(*rows)
     return transitions, float(np.mean(returns))
 
 
