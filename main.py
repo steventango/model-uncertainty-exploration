@@ -589,6 +589,22 @@ def main(args: Args):
             debug=(base_env, args.env, seed_dirs[0]) if debug else None,
         )
 
+    if (args.diag_every or args.probe_every) and hasattr(agent, "diag"):
+        from planning_diag import PlanningDiagnostics
+
+        me = agent.model_env
+        wrapped = me if isinstance(me, VecEnv) else _wrap_env(me, discrete)
+        real_eval = evaluation.make_batched_evaluate_policy(eval_config, env)
+        agent.diag = PlanningDiagnostics(
+            wrapped,
+            eval_config,
+            lambda policy, keys: real_eval(policy, keys, env_params),
+            loggers,
+            args.diag_every,
+            args.probe_every,
+            args.probe_rounds,
+        )
+
     if args.offline:
         agent_state, size = run_offline(
             agent, buffer, loggers, seed_keys, env, env_params, seed_dirs[0], args

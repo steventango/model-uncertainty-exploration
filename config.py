@@ -250,6 +250,12 @@ class Args:
     # HalfCheetah-v5) or a raw D4RL file, d4rl:halfcheetah-medium-v2 or a .hdf5
     # path (for D4RL-HalfCheetah; files in $D4RL_DATA_DIR, default ~/data/d4rl_raw).
     offline_dataset: str | None = None
+    # Planning-loop diagnostics (planning_diag.py): the learners' return inside the
+    # learned model every diag_every real steps (0 = off), and every probe_every
+    # steps (0 = off) a frozen-model probe of probe_rounds extra planning budgets.
+    diag_every: int = 0
+    probe_every: int = 0
+    probe_rounds: int = 4
     debug: bool = False
     log_dir: str | None = None
     label: str = ""

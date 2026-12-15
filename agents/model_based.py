@@ -33,6 +33,7 @@ from ppo import (
     select_config_train_state,
     unstack_train_state,
 )
+from planning_diag import copy_state
 from rnd import RND, make_rnd, make_train_rnd
 
 # obs, act, true delta obs, true reward, true terminated
@@ -113,6 +114,7 @@ class ModelBasedAgent:
             self._train_rnd = nnx.jit(
                 nnx.vmap(make_train_rnd(rnd_config), in_axes=(0, 0, 0, None, 0))
             )
+        self.diag = None  # planning_diag.PlanningDiagnostics, set by main.py
         self._train_ppo = nnx.jit(
             make_batched_train(model_env, model_env.default_params, ppo_config)
         )
@@ -297,6 +299,35 @@ class ModelBasedAgent:
                     int(self.ppo_config["TOTAL_TIMESTEPS"]),
                 )
         trained = out["runner_state"][0]
+        diag = self.diag
+        if diag is not None and experience.latest is not None:
+            t0 = time.perf_counter()
+            if diag.due(step):
+                diag.log_round(
+                    step,
+                    {
+                        "eval": select_config_train_state(trained, self.EVAL),
+                        "explore": select_config_train_state(trained, self.EXPLORE),
+                    },
+                    params,
+                    train_seed[0],
+                )
+            if diag.probe_due(step):
+                n_seeds = jax.tree.leaves(params.model)[0].shape[0]
+
+                def replan(state, k):
+                    keys = jax.random.split(k, (n_seeds, num_configs))
+                    return self._train_ppo(state, params, keys)["runner_state"][0]
+
+                diag.probe(
+                    step,
+                    copy_state(trained),
+                    replan,
+                    lambda state: select_config_train_state(state, self.EVAL),
+                    params,
+                    jax.random.fold_in(train_seed[0], 1),
+                )
+            log_time(self.loggers, "time/planning_diag_s", t0, step)
         return agent_state._replace(
             explore=select_config_train_state(trained, self.EXPLORE),
             eval=select_config_train_state(trained, self.EVAL),

@@ -114,6 +114,7 @@ class MBPOAgent:
         self.val_data = val_data
         self.env_name = env_name
         self._model_eval = None  # model_eval.ModelEvaluator, built on first use
+        self.diag = None  # planning_diag.PlanningDiagnostics, set by main.py
         self._model_eval_last = -(10**9)
         # First buffer row SAC may sample: with a model-only jumpstart the
         # offline prefix [0, n_offline) feeds the world model only.
@@ -554,7 +555,41 @@ class MBPOAgent:
                     logger.log_scalar(f"sac_{name}/{k}", float(v[b, c]), step)
         if cfg.log_pose and online:
             self._log_flip_value(sac_state, experience.latest, sac_key[0], step)
-        return agent_state._replace(sac=sac_state, model_buffer=mbuf)
+        new_state = agent_state._replace(sac=sac_state, model_buffer=mbuf)
+        diag = self.diag
+        if diag is not None and online:
+            t0 = time.perf_counter()
+            mparams = params.replace(model=agent_state.models)
+            if diag.due(step):
+                diag.log_round(
+                    step,
+                    {
+                        "eval": self.eval_policy(new_state),
+                        "explore": self._policy(new_state, self.EXPLORE),
+                    },
+                    mparams,
+                    sac_key[0],
+                )
+            if diag.probe_due(step):
+
+                def replan(state, k):
+                    keys = jax.random.split(k, n_seeds)
+                    s, mb, _ = self._train_sac[fn_key](
+                        model_state, params, buffer, lo, size, *state, keys,
+                        alpha_div, beta_mul,
+                    )
+                    return s, mb
+
+                diag.probe(
+                    step,
+                    (sac_state, mbuf),
+                    replan,
+                    lambda state: self.eval_policy(new_state._replace(sac=state[0])),
+                    mparams,
+                    jax.random.fold_in(sac_key[0], 1),
+                )
+            log_time(self.loggers, "time/planning_diag_s", t0, step)
+        return new_state
 
     def _get_model_eval(self, models):
         if self._model_eval is None:
