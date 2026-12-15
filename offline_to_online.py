@@ -195,6 +195,11 @@ def main(args: Args):
             "terminated": data.terminated,
             "next_obs": data.info["final_observation"],
         }
+        if args.env.endswith("-SinCos") and offline["obs"].shape[-1] == 17:
+            from model_eval import to_sincos
+
+            for k in ("obs", "next_obs"):
+                offline[k] = jnp.asarray(to_sincos(np.asarray(offline[k])))
         n_off = int(offline["obs"].shape[0])
     else:
         if args.algo != "sac":
