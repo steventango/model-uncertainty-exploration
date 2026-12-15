@@ -181,6 +181,9 @@ class Args:
     rollout_length: int | None = None
     steps_per_rollout: int | None = None
     eval_every: int | None = None
+    # Parallel episodes per evaluation (None: 100). Lower it for the D4RL envs,
+    # whose physics runs on CPU (environments/d4rl_remote.py).
+    eval_episodes: int | None = None
     checkpoint_every: int | None = None
     uncertainty_threshold: float | None = None
     # Clip imagined observations to the per-dim range of the replay buffer.
