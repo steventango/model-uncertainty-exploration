@@ -20,6 +20,7 @@ and SAC trains for ``offline_env_steps`` steps' worth (``--sac.jumpstart full``)
 or waits for online data (``model``, whose SAC never samples the offline rows).
 """
 
+import functools
 import os
 import time
 from typing import Any, ClassVar, NamedTuple
@@ -40,6 +41,7 @@ from model_env import ModelEnvironment, ModelEnvState
 from model_eval import ModelEvaluator
 from models import make_batched_model, make_batched_rngs, make_batched_train_model
 from models.base import WorldModel
+from planning_diag import PlanningDiagnostics
 from ppo import unstack_train_state
 from sac import SAC, SACPolicy, SACState
 
@@ -116,6 +118,7 @@ class MBPOAgent:
         loggers: list[ExperimentLogger],
         val_data=None,
         model_eval: ModelEvaluator | None = None,
+        planning_diag: PlanningDiagnostics | None = None,
     ):
         space = env.action_space(seed_slice(env_params, 0))
         if not isinstance(space, spaces.Box):
@@ -134,6 +137,7 @@ class MBPOAgent:
         self.loggers = loggers
         self.val_data = val_data
         self.model_eval = model_eval
+        self.planning_diag = planning_diag
         self.act_low = tuple(map(float, jnp.broadcast_to(space.low, space.shape)))
         self.act_high = tuple(map(float, jnp.broadcast_to(space.high, space.shape)))
         self.to_env = _env_affine(self.act_low, self.act_high)
@@ -422,17 +426,18 @@ class MBPOAgent:
             self._train_sac[sac_env_steps] = self._make_train_sac(
                 model_def, sac_env_steps
             )
-        t0 = time.perf_counter()
-        sac_state, model_buffer, metrics = self._train_sac[sac_env_steps](
+        train_sac = functools.partial(
+            self._train_sac[sac_env_steps],
             model_state,
             self.model_env.default_params,
             buffer,
             jnp.asarray(lo),
             size,
             jnp.asarray(n_offline),
-            sac_state,
-            agent_state.model_buffer,
-            sac_keys,
+        )
+        t0 = time.perf_counter()
+        sac_state, model_buffer, metrics = train_sac(
+            sac_state, agent_state.model_buffer, sac_keys
         )
         jax.block_until_ready(metrics)
         log_time(self.loggers, "time/sac_train_s", t0, step)
@@ -442,7 +447,29 @@ class MBPOAgent:
             for name, c in (("explore", self.EXPLORE), ("eval", self.EVAL)):
                 for k, v in metrics.items():
                     logger.log_scalar(f"sac_{name}/{k}", float(v[b, c]), step)
-        return agent_state._replace(sac=sac_state, model_buffer=model_buffer)
+        new_state = agent_state._replace(sac=sac_state, model_buffer=model_buffer)
+        if self.planning_diag is not None and experience.latest is not None:
+            n_seeds = len(self.loggers)
+
+            def policies(state):  # state: (SAC state, model buffer)
+                learners = new_state._replace(sac=state[0])
+                return {
+                    "explore": self.explore_policy(learners),
+                    "eval": self.eval_policy(learners),
+                }
+
+            def replan(state, key):
+                return train_sac(*state, jax.random.split(key, n_seeds))[:2]
+
+            self.planning_diag.log(
+                step,
+                sac_keys[0],
+                self.model_env.default_params.replace(model=agent_state.models),
+                (sac_state, model_buffer),
+                policies,
+                replan,
+            )
+        return new_state
 
     def _eval_rollouts(self, models, buffer, lo, size, sac_state, key, step):
         """Scores the model on rollout start states (uniform over SAC's buffer rows,

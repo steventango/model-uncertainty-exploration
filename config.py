@@ -185,6 +185,13 @@ class Args:
     # $D4RL_DATA_DIR) or an .hdf5 path. The agent updates on them before the first
     # real-env rollout, then keeps them alongside the online data.
     offline_dataset: str | None = None
+    # Planning diagnostics (planning_diag.py) for the model-based agents: each
+    # learner's return inside the learned model every diag_every real steps
+    # (0 = off), and every probe_every steps (0 = off) a frozen-model probe of
+    # probe_rounds extra planning budgets.
+    diag_every: int = 0
+    probe_every: int = 0
+    probe_rounds: int = 4
     debug: bool = False
     log_dir: str | None = None
     label: str = ""
@@ -225,6 +232,15 @@ class Args:
                 )
         if self.model_eval.enabled and self.offline:
             raise ValueError("--model-eval.enabled needs an online env")
+        if self.diag_every or self.probe_every:
+            if self.offline:
+                raise ValueError("--diag-every and --probe-every need an online env")
+            if self.solver == "mbpo" and self.reset_source != "env":
+                # MBPO's model env params carry no buffer to reset from.
+                raise ValueError(
+                    "--diag-every and --probe-every with --solver mbpo need "
+                    "--reset-source env"
+                )
 
 
 def candidate_configs(m):
