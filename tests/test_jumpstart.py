@@ -85,7 +85,12 @@ def _scalars(seed_dir):
     return {t: [(e.step, e.value) for e in ea.Scalars(t)] for t in ea.Tags()["scalars"]}
 
 
-def test_jumpstart_pendulum(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "pessimism",
+    [{}, {"eval_beta": -1.0, "eval_bc_coef": 0.5}],
+    ids=["plain", "pessimistic"],
+)
+def test_jumpstart_pendulum(monkeypatch, tmp_path, pessimism):
     monkeypatch.setattr(main, "load_minari_transitions", lambda _: _fake_minari())
     args = Args(
         env="Pendulum-v1",
@@ -93,6 +98,7 @@ def test_jumpstart_pendulum(monkeypatch, tmp_path):
         max_steps=400,
         offline_dataset="fake/pendulum-v0",
         clip_obs_to_data=True,
+        **pessimism,
         log_dir=str(tmp_path),
         ppo=TINY_PPO,
         model=TINY_ENN,
@@ -134,3 +140,44 @@ def test_jumpstart_rejects_mismatched_spaces(monkeypatch, tmp_path):
 def test_jumpstart_arg_validation(kwargs, match):
     with pytest.raises(ValueError, match=match):
         Args(offline_dataset="x", **kwargs)
+
+
+def test_halt_reward_needs_threshold():
+    with pytest.raises(ValueError, match="needs --uncertainty-threshold"):
+        Args(halt_reward=-200.0)
+
+
+@pytest.mark.parametrize("halt_reward", [None, -200.0])
+def test_uncertainty_threshold_truncates_or_halts(halt_reward):
+    import gymnax
+
+    from model_env import ModelEnvironment, ModelEnvState
+
+    env, env_params = gymnax.make("Pendulum-v1")
+    env_params = jax.tree.map(lambda x: jnp.asarray(x)[None], env_params)  # (B=1,)
+    me = ModelEnvironment(
+        env, env_params, uncertainty_threshold=1.0, halt_reward=halt_reward
+    )
+    state = ModelEnvState(
+        obs=jnp.zeros(3),
+        terminated=jnp.array(False),
+        time=0,
+        z=jnp.zeros((1, 1)),
+        last_action=jnp.zeros(1),
+    )
+    me.reset_env = lambda key, params: (state.obs, state)
+    for u, unknown in ((0.5, False), (2.0, True)):
+        me.step_env = lambda key, s, a, p, u=u: (
+            s.obs,
+            s,
+            jnp.array(1.0),
+            jnp.array(False),
+            {"uncertainty": jnp.array(u)},
+        )
+        _, _, r, term, trunc, _ = me.step(
+            jax.random.key(0), state, jnp.zeros(1), me.default_params
+        )
+        halted = unknown and halt_reward is not None
+        assert bool(term) == halted
+        assert bool(trunc) == (unknown and halt_reward is None)
+        assert float(r) == (halt_reward if halted else 1.0)

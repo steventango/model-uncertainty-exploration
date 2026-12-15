@@ -105,7 +105,9 @@ def make_rollout(config, env, env_params, training=True):
 
 
 def make_update(config):
-    def update(train_state, traj_batch, rng):
+    def update(train_state, traj_batch, rng, bc=None):
+        """``bc``: optional (obs (N, d), action (N, a), count, coef) behaviour data;
+        adds coef * -log pi(action | obs) on a fresh row sample per minibatch."""
         # CALCULATE ADVANTAGE
         def _calculate_gae(traj_batch):
             def _get_advantages(gae, transition):
@@ -135,8 +137,14 @@ def make_update(config):
         # UPDATE NETWORK
         def _update_epoch(update_state, unused):
             def _update_minbatch(train_state, batch_info):
-                network, optimizer, _, _ = train_state
-                traj_batch, advantages, targets = batch_info
+                network, optimizer, normalize_vec_obs, _ = train_state
+                traj_batch, advantages, targets, bc_idx = batch_info
+                if bc is not None:
+                    bc_obs = bc[0][bc_idx]
+                    if config["NORMALIZE_OBS"]:
+                        normalize_vec_obs.eval()
+                        bc_obs = normalize_vec_obs(bc_obs)
+                    bc_batch = (bc_obs, bc[1][bc_idx])
 
                 def _loss_fn(network, traj_batch, gae, targets):
                     # RERUN NETWORK
@@ -174,6 +182,10 @@ def make_update(config):
                         + config["VF_COEF"] * value_loss
                         - config["ENT_COEF"] * entropy
                     )
+                    if bc is not None:
+                        pi_bc, _ = network(bc_batch[0])
+                        bc_loss = -pi_bc.log_prob(bc_batch[1]).mean()
+                        total_loss = total_loss + bc[3] * bc_loss
                     return total_loss, (value_loss, loss_actor, entropy)
 
                 grad_fn = nnx.value_and_grad(_loss_fn, has_aux=True)
@@ -201,8 +213,17 @@ def make_update(config):
                 ),
                 shuffled_batch,
             )
+            if bc is not None:
+                bc_idx = jax.random.randint(
+                    jax.random.fold_in(_rng, 1),
+                    (config["NUM_MINIBATCHES"], config["MINIBATCH_SIZE"]),
+                    0,
+                    jnp.maximum(bc[2], 1),
+                )
+            else:
+                bc_idx = jnp.zeros((config["NUM_MINIBATCHES"],), jnp.int32)
             train_state, total_loss = nnx.scan(_update_minbatch)(
-                train_state, minibatches
+                train_state, (*minibatches, bc_idx)
             )
             update_state = (train_state, traj_batch, advantages, targets, rng)
             return update_state, total_loss
@@ -243,7 +264,15 @@ def make_train(env, config):
             _rollout = make_rollout(config, env, env_params, training=True)
             runner_state, traj_batch = _rollout(runner_state)
             train_state, env_state, last_obs, rng = runner_state
-            rng, _ = _update(train_state, traj_batch, rng)
+            bc = None
+            if getattr(env_params, "bc_obs", None) is not None:
+                bc = (
+                    env_params.bc_obs,
+                    env_params.bc_action,
+                    env_params.bc_count,
+                    env_params.bc_coef,
+                )
+            rng, _ = _update(train_state, traj_batch, rng, bc)
             metric = {
                 "returned_episode_returns": traj_batch.info["returned_episode_returns"],
                 "returned_episode": traj_batch.info["returned_episode"],

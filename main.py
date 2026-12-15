@@ -15,16 +15,28 @@ import evaluation
 import plotting
 import validation
 from agents import Experience, ModelBasedAgent, ModelFreeAgent
+from agents.mbpo import MBPOAgent
 from batching import seed_slice, vsplit
 from config import Args, model_config_dict, ppo_config_dict
 from data import collate_rollout
-from environments import BRAX_BACKENDS, BRAX_ENVS, make_state_reconstruction_wrapper
+from environments import (
+    BRAX_BACKENDS,
+    BRAX_ENVS,
+    has_state_reconstruction_wrapper,
+    make_state_reconstruction_wrapper,
+)
 from environments.bsuite.deep_sea import DeepSea
+from environments.d4rl_remote import D4RL_ENVS, make_d4rl_env
 from environments.gymnasium_mjx import GYMNASIUM_MJX_ENVS, make_gymnasium_mjx_env
 from logger import ExperimentLogger, log_eval, log_time
 from model_env import ModelEnvironment
 from models.base import head_out_features
-from offline_data import AREA_INDEX, load_minari_transitions, load_offline_transitions
+from offline_data import (
+    AREA_INDEX,
+    load_d4rl_transitions,
+    load_minari_transitions,
+    load_offline_transitions,
+)
 from plant_env import PlantEnv, PlantEnvParams
 from ppo import make_rollout
 from wrappers import (
@@ -307,14 +319,25 @@ def main(args: Args):
     else:
         # Brax and Gymnasium-on-MJX envs share one path: physics state not
         # reconstructible from obs, validation data from rollout transitions.
-        is_brax = args.env in BRAX_ENVS or args.env in GYMNASIUM_MJX_ENVS
+        is_brax = (
+            args.env in BRAX_ENVS
+            or args.env in GYMNASIUM_MJX_ENVS
+            or args.env in D4RL_ENVS
+        )
         if args.env in BRAX_ENVS:
             backend = BRAX_BACKENDS.get(args.env, "positional")
             base_env = BraxGymnaxWrapper(args.env, backend=backend)
             single_env_params = base_env.default_params
-        elif args.env in GYMNASIUM_MJX_ENVS:
-            base_env = make_gymnasium_mjx_env(args.env)
+        elif args.env in GYMNASIUM_MJX_ENVS or args.env in D4RL_ENVS:
+            base_env = (
+                make_gymnasium_mjx_env(args.env)
+                if args.env in GYMNASIUM_MJX_ENVS
+                else make_d4rl_env(args.env)
+            )
             single_env_params = base_env.default_params
+            if has_state_reconstruction_wrapper(args.env):
+                # Expose the oracle obs_to_reward_terminated to the model env.
+                base_env = make_state_reconstruction_wrapper(base_env, args.env)
         elif args.env.startswith("DeepSea-"):
             base_env = DeepSea(int(args.env.split("-")[1]))
             single_env_params = base_env.default_params
@@ -391,8 +414,17 @@ def main(args: Args):
         hparams_offline = {}
         if args.offline_dataset is not None:
             print(f"Loading offline dataset: {args.offline_dataset}")
-            offline, data_obs_space, data_act_space, behaviour_return = (
-                load_minari_transitions(args.offline_dataset)
+            is_d4rl = args.offline_dataset.startswith(
+                "d4rl:"
+            ) or args.offline_dataset.endswith(".hdf5")
+            load = load_d4rl_transitions if is_d4rl else load_minari_transitions
+            excl = (
+                {"exclude_heldout": args.sac.model_eval_heldout}
+                if is_d4rl and args.solver == "mbpo" and args.sac.model_eval
+                else {}
+            )
+            offline, data_obs_space, data_act_space, behaviour_return = load(
+                args.offline_dataset, **excl
             )
             if (
                 data_obs_space.shape != obs_space.shape
@@ -438,6 +470,9 @@ def main(args: Args):
         discrete_obs=discrete_obs,
     )
 
+    if args.solver == "mbpo":
+        # SAC normalizes obs inside its networks with buffer statistics.
+        config["NORMALIZE_OBS"] = False
     hparams_extra = {}
     rnd_config = args.rnd if args.explore_bonus == "rnd" else None
     if not args.offline:
@@ -450,7 +485,7 @@ def main(args: Args):
         }
         eval_config = {
             **rollout_config,
-            "NUM_ENVS": 100,
+            "NUM_ENVS": args.eval_episodes,
             "NUM_STEPS": single_env_params.max_steps_in_episode,
         }
         hparams_extra = {"rollout": rollout_config, "eval": eval_config}
@@ -471,7 +506,7 @@ def main(args: Args):
         args_flat = {
             k: v
             for k, v in dataclasses.asdict(args).items()
-            if k not in ("ppo", "model", "rnd")
+            if k not in ("ppo", "model", "rnd", "sac")
         }
         args_flat["model"] = args.model.name
         args_flat["seed"] = int(seeds[b])
@@ -481,12 +516,38 @@ def main(args: Args):
             model=model_config,
             run=hparams_run,
             **({"rnd": dataclasses.asdict(rnd_config)} if rnd_config else {}),
+            **({"sac": dataclasses.asdict(args.sac)} if args.solver == "mbpo" else {}),
             **hparams_extra,
         )
         seed_dirs.append(seed_dir)
         loggers.append(logger)
 
-    if args.model_free:
+    if args.solver == "mbpo":
+        agent = MBPOAgent(
+            model_name=args.model.name,
+            model_config=model_config,
+            model_dims=(in_features, obs_dim, out_features, act_dim),
+            predict_reward_terminated=predict_reward_terminated,
+            head=head,
+            sac_config=args.sac,
+            env=env,
+            env_params=env_params,
+            model_env=ModelEnvironment(
+                env,
+                env_params,
+                prediction_mode=args.model_env_mode,
+                explore_bonus=args.explore_bonus,
+            ),
+            alpha=args.alpha,
+            beta=args.beta,
+            eval_beta=args.eval_beta,
+            loggers=loggers,
+            clip_obs_to_data=args.clip_obs_to_data,
+            val_data=val_data,
+            n_offline=0 if offline is None else offline.obs.shape[0],
+            env_name=args.env,
+        )
+    elif args.model_free:
         agent = ModelFreeAgent(rollout_config, env, env_params, loggers, args.solver)
     else:
         # Offline has no real env to reset; "env" falls back to the dataset's
@@ -503,6 +564,7 @@ def main(args: Args):
             reset_source=reset_source,
             max_steps_in_episode=args.rollout_length,
             uncertainty_threshold=args.uncertainty_threshold,
+            halt_reward=args.halt_reward,
         )
         agent = ModelBasedAgent(
             model_name=args.model.name,
@@ -517,6 +579,8 @@ def main(args: Args):
             reset_source=reset_source,
             alpha=args.alpha,
             beta=args.beta,
+            eval_beta=args.eval_beta,
+            eval_bc_coef=args.eval_bc_coef,
             loggers=loggers,
             solver=args.solver,
             rnd_config=rnd_config,

@@ -32,6 +32,9 @@ class RunConfig:
     model: str = "enn"
     label: str = ""
     overrides: tuple[tuple[str, str | int | float | bool], ...] = ()
+    # Entry point. Scripts other than main.py get only --seed/--num-seeds/
+    # --log-dir plus the overrides (alpha/beta/mode/bonus/model are main.py's).
+    script: str = "main.py"
 
 
 @dataclass(frozen=True)
@@ -186,6 +189,20 @@ def _override_tokens(key: str, value: str | float | bool | tuple) -> list[str]:
 
 def _main_argv(exp: Experiment, task_id: int) -> list[str]:
     cfg = exp.configs[task_id]
+
+    if cfg.script != "main.py":
+        argv = [
+            cfg.script,
+            "--seed",
+            str(exp.base_seed),
+            "--num-seeds",
+            str(exp.num_seeds),
+            "--log-dir",
+            str(exp.log_dir(task_id)),
+        ]
+        for key, value in cfg.overrides:
+            argv += _override_tokens(key, value)
+        return argv
 
     argv = [
         "main.py",

@@ -13,6 +13,16 @@ class EpinetConfig:
     index_dim: int | tuple[int, ...] = 8
     num_layers: int | tuple[int, ...] = 2
     activation: str = "silu"
+    prior: Literal["mlp", "rfn"] = "mlp"
+    """Fixed prior: "mlp" (Osband et al.) or "rfn", a Randomized Fourier Network
+    (DEVOTE, arXiv 2609.35525): an RBF-kernel GP draw per index, tanh output."""
+    rfn_lengthscale: float = 1.0
+    """RFN RBF lengthscale, in normalized-input units."""
+    rfn_features: int = 1024
+    """RFN random Fourier features per index and output."""
+    input: Literal["raw", "features"] = "raw"
+    """Epinet input: "raw" = learnable part sees [x, sg(base features)], prior sees x;
+    "features" = both see only sg(base features) (the base net's last hidden layer)."""
 
 
 @dataclass(frozen=True)
@@ -32,6 +42,9 @@ class ENNConfig:
     head: Literal["deterministic", "gaussian", "categorical"] = "deterministic"
     prior_scale: float = 1.0
     min_scale: float = 1e-3
+    # Gaussian head: treat the scale output as a log-variance soft-clamped to
+    # learned per-dim [min_logvar, max_logvar] (PETS/MBPO), instead of softplus.
+    logvar_bounds: bool = False
     beta_nll: float = 0.5
     bootstrap: Literal["none", "bernoulli", "gaussian"] = "none"
     bootstrap_noise: float = 1.0
@@ -82,6 +95,103 @@ class PPOConfig:
 
 
 @dataclass(frozen=True)
+class SACConfig:
+    """SAC on MBPO-style branched model rollouts (--solver mbpo).
+
+    Defaults follow MBPO's HalfCheetah settings (k=1, M=400, real_ratio 0.05,
+    rollouts every 250 env steps) except updates_per_step (G), 40 there.
+    """
+
+    lr: float = 3e-4
+    hidden_dim: int = 256
+    num_layers: int = 2
+    gamma: float = 0.99
+    tau: float = 0.005
+    batch_size: int = 256
+    init_alpha: float = 1.0
+    target_entropy: float | None = None  # None: -action_dim
+    rollout_length: int = 1  # k
+    rollouts_per_step: int = 400  # M, model rollouts per real-env step
+    rollout_freq: int = 250  # real-env steps between model-rollout batches
+    # Rollouts computed per chunk (0: all rollouts_per_step * rollout_freq at
+    # once). Same rollout keys, so equal up to float rounding; lower peak GPU memory.
+    rollout_chunk: int = 0
+    updates_per_step: int = 20  # G, SAC gradient steps per real-env step
+    real_ratio: float = 0.05
+    model_retain_steps: int = 1000  # model buffer = M * k * this
+    # Virtual real-env steps of training for the jumpstart (offline) update.
+    offline_env_steps: int = 10000
+    # "full": the offline data trains the model and SAC (rollout starts, real
+    # batches). "model": it only trains the model; SAC starts untrained at the
+    # first online update and samples online rows only. "inac": the offline
+    # data trains the model, and InAC (Xiao et al. 2023) pretrains the actor
+    # and critic for inac_updates steps (temperature inac_tau, which also
+    # initialises SAC's alpha); online, SAC samples all rows as in "full".
+    jumpstart: Literal["full", "model", "inac"] = "full"
+    inac_updates: int = 1_000_000
+    inac_tau: float = 0.5  # official InAC HalfCheetah medium-replay value
+    # inac jumpstart: set SAC's target entropy to the pretrained policy's mean
+    # entropy on the offline data, instead of target_entropy.
+    keep_inac_entropy: bool = False
+    # Online updates (each rollout_freq env steps) that train the critics only,
+    # actor and alpha frozen. 0: none.
+    critic_warmup: int = 0
+    # Online SAC actor step size relative to lr (InAC pretraining unaffected).
+    actor_lr_scale: float = 1.0
+    # >0: TD3+BC term on real-buffer actions, weight mean|Q| / bc_alpha (TD3+BC: 2.5).
+    bc_alpha: float = 0.0
+    # DEVOTE-style (2609.35525 App.): scale the explore learner's task reward by 1/S,
+    # S = max(1, p95 - p5) of the eval learner's Q on buffer states (cheap one-critic variant).
+    explore_value_norm: bool = False
+    # Hard reset of the explore learner (actor, critics, temperature, optimizers) at
+    # the start of every online SAC round, as the PPO solver re-solves each round.
+    explore_reset: bool = False
+    # Diagnostic (HalfCheetah obs): log the online data's root angle / forward velocity.
+    log_pose: bool = False
+    # Linear decay of the explore learner's beta to 0 over this many online env
+    # steps (0: constant beta). Strong EIG early, task reward later.
+    beta_decay_steps: int = 0
+    # The explore learner collects one episode in every explore_every; the eval
+    # learner (sampled actions) collects the others. Episodes = explore_block rounds.
+    explore_every: int = 1
+    explore_block: int = 4
+    # Restrict the bonus to these next-state dims (empty: all). HalfCheetah x-velocity: 8.
+    bonus_dims: tuple[int, ...] = ()
+    # Anchor the explore actor to the eval learner's mean action: TD3+BC-style
+    # weight stop_grad(mean|Q|) * explore_anchor on ||tanh(mu) - a_eval||^2 (0: off).
+    explore_anchor: float = 0.0
+    # SAC entropy target of the explore learner only (None: the shared target_entropy).
+    explore_target_entropy: float | None = None
+    # Soft resets (DEVOTE eq. 5, Nikishin et al. 2022): every soft_reset_every online
+    # env steps, actor/critic/target <- (1 - soft_reset) * theta + soft_reset * theta_0
+    # with a fresh theta_0 (optimizers and temperature kept). 0: off. Scope: the explore
+    # learner only, or both learners.
+    soft_reset: float = 0.0
+    soft_reset_every: int = 12_500
+    soft_reset_scope: Literal["explore", "both"] = "explore"
+    # Value-gated bonus: beta * w(s) with w = clip((Q_eval(s, pi_eval(s)) - q_lo) /
+    # (q_hi - q_lo), 0, 1), q_lo / q_hi the eval critic's gate_lo_pct / 95th percentiles
+    # over buffer states: information gain only where the task value is high.
+    # Cross-run model evaluation (model_eval.py): accuracy, marginal/joint NLL and
+    # EIG-error ranking on held-out D4RL HalfCheetah transitions (excluded from any
+    # jumpstart data), model-rollout states re-simulated in the true engine, and the
+    # newest online transitions; every model_eval_every env steps.
+    model_eval: bool = False
+    model_eval_every: int = 1000
+    model_eval_heldout: int = 2000  # rows per D4RL dataset
+    model_eval_rollouts: int = 1000  # rollout states per learner
+    model_eval_samples: int = 100  # epistemic indices M
+    model_eval_sigma: float = 0.1  # observation-noise std, in units of the fixed scale
+    eig_value_gate: bool = False
+    gate_lo_pct: float = 50.0
+    # Reward-scaled bonus: the explore learner's beta is multiplied by max(0, mean task
+    # reward of the latest real rollout) per seed, so --beta acts as kappa, the bonus
+    # as a fraction of the reward the agent already earns (near 0 early).
+    beta_reward_scale: bool = False
+    deterministic_eval: bool = True
+
+
+@dataclass(frozen=True)
 class RNDConfig:
     """Random Network Distillation bonus (--explore-bonus rnd)."""
 
@@ -105,7 +215,13 @@ class Args:
     num_seeds: int = 1
     alpha: float = 0.0
     beta: float = 1.0
-    solver: Literal["ppo"] = "ppo"
+    # Uncertainty weight in the eval policy's model reward (explore uses --beta).
+    # Negative is MOPO-style pessimism: r - |eval_beta| * u(s, a).
+    eval_beta: float = 0.0
+    # Behaviour cloning weight in the eval policy's PPO loss (TD3+BC-style):
+    # + eval_bc_coef * -log pi(a | s) over buffer (s, a). 0 disables.
+    eval_bc_coef: float = 0.0
+    solver: Literal["ppo", "mbpo"] = "ppo"
     model_free: bool = False
     model_env_mode: Literal["mean", "sample"] = "sample"
     explore_bonus: Literal["std", "eig", "rnd"] = "eig"
@@ -114,21 +230,31 @@ class Args:
     rollout_length: int | None = None
     steps_per_rollout: int | None = None
     eval_every: int | None = None
+    # Episodes per evaluation (run in parallel). Lower it for the D4RL envs,
+    # whose physics runs on CPU (environments/d4rl_remote.py).
+    eval_episodes: int = 100
     checkpoint_every: int | None = None
     uncertainty_threshold: float | None = None
+    # MOReL-style HALT: crossing --uncertainty-threshold terminates the imagined
+    # episode with this reward instead of truncating it (truncation bootstraps
+    # through, so it does not penalize leaving the data).
+    halt_reward: float | None = None
     # Clip imagined observations to the per-dim range of the replay buffer.
     clip_obs_to_data: bool = False
     max_steps: int | None = None
     offline: bool = False
     dataset: str = "plant-data/visu-v27"
-    # Minari dataset collected in --env (e.g. mujoco/halfcheetah/medium-v0) that
-    # prefills the replay buffer: the agent updates on it before the first
-    # real-env rollout, then keeps it alongside the online data.
+    # Dataset collected in --env that prefills the replay buffer: the agent
+    # updates on it before the first real-env rollout, then keeps it alongside
+    # the online data. A Minari id (mujoco/halfcheetah/medium-v0, for
+    # HalfCheetah-v5) or a raw D4RL file, d4rl:halfcheetah-medium-v2 or a .hdf5
+    # path (for D4RL-HalfCheetah; files in $D4RL_DATA_DIR, default ~/data/d4rl_raw).
     offline_dataset: str | None = None
     debug: bool = False
     log_dir: str | None = None
     label: str = ""
     ppo: PPOConfig = field(default_factory=PPOConfig)
+    sac: SACConfig = field(default_factory=SACConfig)
     rnd: RNDConfig = field(default_factory=RNDConfig)
     model: ModelConfig = field(default_factory=ENNConfig)
 
@@ -145,6 +271,14 @@ class Args:
                     "--offline-dataset needs --model enn (BLR places one RBF "
                     "center per stored datapoint)"
                 )
+        if self.solver == "mbpo" and (
+            self.model_free or self.offline or self.explore_bonus == "rnd"
+        ):
+            raise ValueError(
+                "--solver mbpo needs an online model-based run without RND"
+            )
+        if self.halt_reward is not None and self.uncertainty_threshold is None:
+            raise ValueError("--halt-reward needs --uncertainty-threshold")
         if self.model_free and self.explore_bonus == "rnd":
             raise ValueError("--explore-bonus rnd is a model-env bonus")
         if getattr(self.model, "head", None) == "categorical":

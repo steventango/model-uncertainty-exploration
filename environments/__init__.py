@@ -121,6 +121,14 @@ class HalfCheetahBraxWrapper(BraxStateReconstructionWrapper):
         return reward, terminated
 
 
+class HalfCheetahSparseWrapper(BraxStateReconstructionWrapper):
+    """D4RL-HalfCheetah-Sparse oracle: max(0, x_vel - 2) - 0.1 |a|^2."""
+
+    def obs_to_reward_terminated(self, obs, action, next_obs, params):
+        reward = jnp.maximum(next_obs[8] - 2.0, 0.0) - 0.1 * jnp.sum(jnp.square(action))
+        return reward, jnp.bool_(False)
+
+
 class SwimmerBraxWrapper(BraxStateReconstructionWrapper):
     """obs = [q[2:], qd]; qd[0] = next_obs[3] ≈ x_velocity."""
 
@@ -269,6 +277,13 @@ _WRAPPER_MAP = {
     "Reacher-v5": ReacherGymnasiumWrapper,
     "Swimmer-v5": SwimmerBraxWrapper,
     "HalfCheetah-v5": HalfCheetahBraxWrapper,
+    # D4RL tasks on the MuJoCo 2.1.0 engine (environments/d4rl_remote.py);
+    # same obs layout as HalfCheetah-v5.
+    "D4RL-HalfCheetah": HalfCheetahBraxWrapper,
+    "D4RL-HalfCheetah-Sparse": HalfCheetahSparseWrapper,
+    "D4RL-HalfCheetah-SinCos": HalfCheetahBraxWrapper,
+    "D4RL-Hopper": HopperBraxWrapper,
+    "D4RL-Walker2d": Walker2dBraxWrapper,
 }
 
 BRAX_ENVS = frozenset(
@@ -288,6 +303,10 @@ BRAX_ENVS = frozenset(
 )
 
 BRAX_BACKENDS = {"swimmer": "generalized"}
+
+
+def has_state_reconstruction_wrapper(env_name: str) -> bool:
+    return env_name in _WRAPPER_MAP
 
 
 def make_state_reconstruction_wrapper(env, env_name: str) -> StateReconstructionWrapper:

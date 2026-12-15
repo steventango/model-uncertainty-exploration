@@ -40,6 +40,7 @@ class ENNModel(WorldModel):
         min_scale: float,
         beta_nll: float,
         rngs: nnx.Rngs,
+        logvar_bounds: bool = False,
     ):
         super().__init__(
             in_features=in_features,
@@ -51,6 +52,10 @@ class ENNModel(WorldModel):
         head_out_features(head, obs_dim, predict_reward_terminated)  # validates
         self.head = head
         self.min_scale = min_scale
+        self.logvar_bounds = logvar_bounds
+        if logvar_bounds:  # PETS/MBPO init, in normalized delta-obs units
+            self.max_logvar = nnx.Param(jnp.full((obs_dim,), 0.5))
+            self.min_logvar = nnx.Param(jnp.full((obs_dim,), -10.0))
         self.beta_nll = beta_nll
         self.enn = enn
         self.bootstrap = bootstrap
@@ -94,6 +99,11 @@ class ENNModel(WorldModel):
 
     def _loc_scale(self, y):
         loc, raw_scale = y[..., : self.obs_dim], y[..., self.obs_dim :]
+        if self.logvar_bounds:
+            mx, mn = self.max_logvar[...], self.min_logvar[...]
+            logvar = mx - jax.nn.softplus(mx - raw_scale)
+            logvar = mn + jax.nn.softplus(logvar - mn)
+            return loc, jnp.exp(0.5 * logvar)
         return loc, jax.nn.softplus(raw_scale) + self.min_scale
 
     def dist_from_output(self, y) -> distrax.Distribution:
@@ -226,7 +236,10 @@ def _loss_fn(model: ENNModel, batch, indices, rngs: nnx.Rngs):
     if model.head == "gaussian":
         nll = _beta_nll(model, logits, delta_next_state_target)
         nll = masked_mean(nll)
-        return nll, (nll, jnp.zeros(()), jnp.zeros(()))
+        loss = nll
+        if model.logvar_bounds:  # keeps the bounds tight (PETS)
+            loss += 0.01 * (model.max_logvar[...].sum() - model.min_logvar[...].sum())
+        return loss, (nll, jnp.zeros(()), jnp.zeros(()))
 
     delta_next_state_loss = (
         logits[..., : model.obs_dim] - delta_next_state_target
@@ -366,6 +379,10 @@ def _make_batched_model(
             first_kernel_init=effective_fan_in_init(in_features, fan_in),
             epinet_num_layers=epinet["num_layers"],
             epinet_activation=epinet["activation"],
+            epinet_prior=epinet.get("prior", "mlp"),
+            epinet_rfn_lengthscale=epinet.get("rfn_lengthscale", 1.0),
+            epinet_rfn_features=epinet.get("rfn_features", 1024),
+            epinet_input=epinet.get("input", "raw"),
             rngs=rngs,
         )
         model = ENNModel(
@@ -377,6 +394,7 @@ def _make_batched_model(
             head=head,
             min_scale=model_config["MIN_SCALE"],
             beta_nll=model_config["BETA_NLL"],
+            logvar_bounds=model_config.get("LOGVAR_BOUNDS", False),
             bootstrap=model_config["BOOTSTRAP"],
             bootstrap_noise=model_config["BOOTSTRAP_NOISE"],
             l2=model_config["L2"],

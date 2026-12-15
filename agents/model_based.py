@@ -55,7 +55,7 @@ class ModelBasedAgent:
     """Fit a world model to the data, then train PPO inside it.
 
     PPO trains two configs per seed: explore (alpha, beta from the args) acts in
-    the real env, and eval (alpha=1, beta=0, no bonus) is evaluated.
+    the real env, and eval (alpha=1, beta=eval_beta, default 0) is evaluated.
     """
 
     on_policy: ClassVar[bool] = False
@@ -80,6 +80,8 @@ class ModelBasedAgent:
         loggers: list[ExperimentLogger],
         solver: str,
         rnd_config: RNDConfig | None = None,
+        eval_beta: float = 0.0,
+        eval_bc_coef: float = 0.0,
         clip_obs_to_data: bool = False,
         val_data: ValData | None = None,
         debug: tuple[Env, str, str] | None = None,  # base_env, env name, seed-0 dir
@@ -95,7 +97,8 @@ class ModelBasedAgent:
         self.model_env = model_env
         self.reset_source = reset_source
         self.alphas = jnp.array([alpha, 1.0])
-        self.betas = jnp.array([beta, 0.0])
+        self.betas = jnp.array([beta, eval_beta])
+        self.eval_bc_coef = eval_bc_coef
         self.loggers = loggers
         self.solver = solver
         self.rnd_config = rnd_config
@@ -244,6 +247,7 @@ class ModelBasedAgent:
             rnd=agent_state.rnd,
             alpha=self.alphas,
             beta=self.betas,
+            bc_coef=jnp.array([0.0, self.eval_bc_coef]),
         )
         if self.reset_source != "env":
             weights = reset_weights(
@@ -265,6 +269,14 @@ class ModelBasedAgent:
             params = params.replace(
                 obs_low=jnp.minimum(low, next_low),
                 obs_high=jnp.maximum(high, next_high),
+            )
+        if self.eval_bc_coef:
+            params = params.replace(
+                bc_obs=experience.buffer.obs,
+                bc_action=experience.buffer.action,
+                bc_count=jnp.full(
+                    experience.buffer.obs.shape[0], experience.size, jnp.int32
+                ),
             )
         t0 = time.perf_counter()
         out = self._train_ppo(train_states, params, vsplit(train_seed, num_configs).T)

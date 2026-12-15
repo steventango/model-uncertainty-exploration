@@ -42,9 +42,10 @@ def reset_weights(
     return w / w.sum(axis=-1, keepdims=True)
 
 
-def data_obs_bounds(obs: jnp.ndarray, count: jnp.ndarray | int):
-    """Per-dim min/max over the first ``count`` rows of ``obs`` ``(..., N, obs_dim)``."""
-    valid = (jnp.arange(obs.shape[-2]) < count)[:, None]
+def data_obs_bounds(obs: jnp.ndarray, count: jnp.ndarray | int, start=0):
+    """Per-dim min/max over rows ``[start, count)`` of ``obs`` ``(..., N, obs_dim)``."""
+    i = jnp.arange(obs.shape[-2])
+    valid = ((i >= start) & (i < count))[:, None]
     low = jnp.min(obs, axis=-2, where=valid, initial=jnp.inf)
     high = jnp.max(obs, axis=-2, where=valid, initial=-jnp.inf)
     return low, high
@@ -72,6 +73,12 @@ class ModelEnvParams:
     # per-seed observed obs range, (obs_dim,) each; clips imagined obs when set
     obs_low: jnp.ndarray | None = None
     obs_high: jnp.ndarray | None = None
+    # Behaviour regularization: PPO adds bc_coef * -log pi(bc_action | bc_obs)
+    # over the first bc_count buffer rows (per seed); bc_coef is per config.
+    bc_obs: jnp.ndarray | None = None
+    bc_action: jnp.ndarray | None = None
+    bc_count: jnp.ndarray | None = None
+    bc_coef: float = 0.0
 
     def unbatched(self) -> "ModelEnvParams":
         return self.replace(env_params=seed_slice(self.env_params, 0))
@@ -90,6 +97,10 @@ class ModelEnvParams:
             init_weights=0,
             obs_low=0,
             obs_high=0,
+            bc_obs=0,
+            bc_action=0,
+            bc_count=0,
+            bc_coef=None,
         )
 
     def config_vmap_axes(self) -> "ModelEnvParams":
@@ -105,6 +116,10 @@ class ModelEnvParams:
             init_weights=None,
             obs_low=None,
             obs_high=None,
+            bc_obs=None,
+            bc_action=None,
+            bc_count=None,
+            bc_coef=0,
         )
 
 
@@ -120,6 +135,7 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         reset_source: ResetSource = "env",
         max_steps_in_episode: int | None = None,
         uncertainty_threshold: float | None = None,
+        halt_reward: float | None = None,
     ):
         if prediction_mode not in ("mean", "sample"):
             raise ValueError(
@@ -143,6 +159,7 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         self.reset_source = reset_source
         self._max_steps_override = max_steps_in_episode
         self.uncertainty_threshold = uncertainty_threshold
+        self.halt_reward = halt_reward
         self._zero_action = jnp.zeros_like(
             env.action_space(single_env_params).sample(jax.random.key(0))
         )
@@ -178,9 +195,15 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         )
         truncated = state_st.time >= params.max_steps_in_episode
         if self.uncertainty_threshold is not None:
-            # Dynamic uncertainty-based truncation: end the rollout early once
-            # the model's per-step epistemic uncertainty exceeds the threshold.
-            truncated = truncated | (info["uncertainty"] > self.uncertainty_threshold)
+            # End the rollout early once the model's per-step epistemic
+            # uncertainty exceeds the threshold: truncate (bootstrap through),
+            # or with halt_reward, MOReL's absorbing HALT state (terminate).
+            unknown = info["uncertainty"] > self.uncertainty_threshold
+            if self.halt_reward is None:
+                truncated = truncated | unknown
+            else:
+                terminated = terminated | unknown
+                reward = jnp.where(unknown, self.halt_reward, reward)
         done = terminated | truncated
         obs_re, state_re = self.reset_env(key_reset, params)
 
@@ -230,7 +253,13 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         # comparable across the two bonus types and must be retuned when
         # switching between them.
         if self.explore_bonus != "rnd":
-            r_intrinsic = model.uncertainty(x, state.z, self.explore_bonus)
+            dims = getattr(self, "bonus_dims", ())
+            if dims:  # only these next-state dims (e.g. HalfCheetah x-velocity: 8)
+                r_intrinsic = model.uncertainty(
+                    x, state.z, self.explore_bonus, reduce_output=False
+                )[..., jnp.array(dims)].sum(-1)
+            else:
+                r_intrinsic = model.uncertainty(x, state.z, self.explore_bonus)
 
         obs_space = self._real_env.observation_space(params.env_params)
         if isinstance(obs_space, spaces.Box):

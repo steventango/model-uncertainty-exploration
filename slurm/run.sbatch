@@ -31,6 +31,8 @@ export OPENBLAS_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 export XLA_FLAGS="--xla_gpu_deterministic_ops=true --xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"
 export XLA_PYTHON_CLIENT_MEM_FRACTION=0.9
+# Raw D4RL hdf5 files for d4rl:<name> datasets (offline_data.d4rl_dataset_path).
+export D4RL_DATA_DIR="${D4RL_DATA_DIR:-/scratch/${USER}/data/d4rl_raw}"
 
 task_id="${SLURM_ARRAY_TASK_ID:?SLURM_ARRAY_TASK_ID not set}"
 eval "$("$VENV" -m slurm.prepare_task "$EXPERIMENT" "$task_id")"
