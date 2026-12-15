@@ -1,6 +1,7 @@
 """Tests for the cluv launcher: what `python -m slurm submit` sends to cluv, how it reads
 queues and results, the [tool.cluv] config, and the run.sbatch job script."""
 
+import importlib
 import os
 import shutil
 import stat
@@ -10,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import tyro
 
 from slurm import grid, queue
 from slurm.experiments import EXPERIMENTS
@@ -213,12 +215,14 @@ def test_local_results_land_in_the_main_checkout(monkeypatch):
 
 
 @pytest.mark.parametrize("name", sorted(EXPERIMENTS))
-def test_every_task_builds_main_argv(name):
+def test_every_task_argv_parses_into_its_script_args(name):
     exp = EXPERIMENTS[name]
-    for task_id in range(exp.num_tasks):
+    for task_id, cfg in enumerate(exp.configs):
         argv = grid._main_argv(exp, task_id)
-        assert argv[0] == exp.configs[task_id].script
-        assert argv[argv.index("--log-dir") + 1] == str(exp.log_dir(task_id))
+        script = importlib.import_module(cfg.script.removesuffix(".py"))
+        args = tyro.cli(script.Args, args=argv[1:])
+        assert args.log_dir == str(exp.log_dir(task_id))
+        assert (args.seed, args.num_seeds) == (exp.base_seed, exp.num_seeds)
 
 
 # --------------------------------------------------------------------------- cluv config
