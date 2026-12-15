@@ -1,13 +1,15 @@
 """One figure for the EIG-sufficiency grid: metrics down, env/dataset across.
 
-Reads the scalar caches plot_eigsuff.py writes beside each event file (run that
-first). A seed restarted after a node failure has two event files; the later
+Reads the scalar caches beside each event file (plot_eigsuff.load_events), building
+the missing or stale ones first. A seed restarted after a node failure has two event files; the later
 file's values win at each step. Bands are bootstrap 95% CIs over seeds.
 """
 
 import argparse
+import functools
 import glob
 import json
+import multiprocessing
 import os
 import pickle
 
@@ -17,7 +19,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.ticker import MaxNLocator
-from plot_eigsuff import EXPERIMENTS, normalize
+from plot_eigsuff import EXPERIMENTS, load_events, normalize
 
 COLUMNS = [
     ("D4RL-HalfCheetah", "scratch", "HalfCheetah Scratch"),
@@ -64,16 +66,50 @@ def identity(task):
     return cfg["env"], data, solver, reward
 
 
-def seed_series(seed_dir, tag):
-    """{step: value} for one seed; later event files override earlier ones."""
-    out = {}
+def refresh_caches(runs, workers):
+    """Write the scalar cache of every event file that has none or an older one."""
+    stale = [
+        ev
+        for exp in EXPERIMENTS
+        for ev in glob.glob(os.path.join(runs, exp, "task_*", "seed_*", "events.*"))
+        if not ev.endswith(".pkl")
+        and (
+            not os.path.exists(ev + ".scalars.pkl")
+            or os.path.getmtime(ev + ".scalars.pkl") < os.path.getmtime(ev)
+        )
+    ]
+    if stale:
+        print(f"caching {len(stale)} event files")
+        with multiprocessing.Pool(workers) as pool:
+            pool.map(load_events, stale, chunksize=1)
+
+
+@functools.cache
+def seed_scalars(seed_dir):
+    """{tag: {step: value}} of the grid's rows for one seed, each cache read once;
+    later event files override earlier ones."""
+    out = {tag: {} for tag, *_ in ROWS}
     for f in sorted(
         glob.glob(os.path.join(seed_dir, "events.*.scalars.pkl")),
         key=lambda p: int(os.path.basename(p).split(".")[3]),
     ):
         with open(f, "rb") as fh:
-            out.update(dict(pickle.load(fh).get(tag, [])))
+            scalars = pickle.load(fh)
+        for tag, series in out.items():
+            series.update(scalars.get(tag, []))
     return out
+
+
+def seed_series(seed_dir, tag):
+    return seed_scalars(seed_dir)[tag]
+
+
+@functools.cache
+def reach(task, tag="eval/mean_return"):
+    """Last step that every seed of the task has logged (where its band ends)."""
+    seeds = [set(seed_series(d, tag)) for d in glob.glob(os.path.join(task, "seed_*"))]
+    common = set.intersection(*seeds) if seeds and all(seeds) else set()
+    return max(common, default=-1)
 
 
 def band(task, tag, norm):
@@ -96,12 +132,15 @@ def band(task, tag, norm):
 
 
 def main(args):
+    refresh_caches(args.runs, args.workers)
     tasks = {}
     for exp in EXPERIMENTS:
         for t in sorted(glob.glob(os.path.join(args.runs, exp, "task_*"))):
             if os.path.exists(os.path.join(t, "config.json")):
-                env, data, solver, arm = identity(t)
-                tasks[(env, data, solver, arm)] = t
+                key = identity(t)
+                # a rerun replaces the original once its curve reaches further
+                if key not in tasks or reach(t) > reach(tasks[key]):
+                    tasks[key] = t
     fig, axes = plt.subplots(
         len(ROWS),
         len(COLUMNS),
@@ -126,11 +165,12 @@ def main(args):
                     continue
                 x, m, lo, hi = b
                 xmax = max(xmax, x[-1])
-                ax.fill_between(x, lo, hi, color=col, alpha=0.25, lw=0)
+                ax.fill_between(x, lo, hi, color=col, alpha=0.12, lw=0)
                 ax.plot(
                     x,
                     m,
                     color=col,
+                    alpha=0.6,
                     lw=2.0 if solver == "mbpo" else 1.5,
                     ls=ls,
                     marker="o" if len(x) < 8 else None,
@@ -191,4 +231,5 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--runs", default="runs")
     p.add_argument("--out", default="runs/eigsuff_plots")
+    p.add_argument("--workers", type=int, default=8)
     main(p.parse_args())
