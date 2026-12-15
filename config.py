@@ -13,6 +13,13 @@ class EpinetConfig:
     index_dim: int | tuple[int, ...] = 8
     num_layers: int | tuple[int, ...] = 2
     activation: str = "silu"
+    prior: Literal["mlp", "rfn"] = "mlp"
+    """Fixed prior: "mlp" (Osband et al.) or "rfn", a Randomized Fourier Network
+    (DEVOTE, arXiv 2609.35525): an RBF-kernel GP draw per index, tanh output."""
+    rfn_lengthscale: float = 1.0
+    """RFN RBF lengthscale, in normalized-input units."""
+    rfn_features: int = 1024
+    """RFN random Fourier features per index."""
 
 
 @dataclass(frozen=True)
