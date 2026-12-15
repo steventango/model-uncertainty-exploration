@@ -23,6 +23,7 @@ import json
 import multiprocessing
 import os
 import pickle
+import sys
 from collections import defaultdict
 
 import matplotlib
@@ -33,6 +34,10 @@ import numpy as np
 from tensorboard.backend.event_processing.event_accumulator import (
     EventAccumulator,
 )
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from config import PPOConfig
+from slurm.experiments import EXPERIMENTS as LAUNCHED
 
 EXPERIMENTS = (
     "eigsuff_d4rl_mbpo",
@@ -119,7 +124,17 @@ def load_task(task_dir):
         "arm": arm,
         "tags": tags,
         "dir": task_dir,
+        "ppo_timesteps": ppo_timesteps(task_dir),
     }
+
+
+def ppo_timesteps(task_dir):
+    """PPO's per-round budget: logger.log_ppo_returns steps each point at
+    round * TOTAL_TIMESTEPS + within-round timestep."""
+    exp = LAUNCHED[os.path.basename(os.path.dirname(task_dir))]
+    task_id = int(os.path.basename(task_dir).removeprefix("task_"))
+    ov = dict(exp.configs[task_id].overrides)
+    return int(float(ov.get("ppo.total_timesteps", PPOConfig.total_timesteps)))
 
 
 def curve(run, tag):
@@ -330,15 +345,14 @@ def main(args):
                 d = run["tags"]["ppo/eval_return"]
                 steps = np.array(sorted(d))
                 vals = np.array([np.mean(d[s]) for s in steps])
-                # x = round * TOTAL_TIMESTEPS + within-round timestep: split rounds at drops in x-gap
-                gaps = np.diff(steps)
-                period = np.median(gaps) if len(gaps) else 1
-                rnd = np.concatenate([[0], np.cumsum(gaps > 3 * period)])
+                rnd = steps // run["ppo_timesteps"]
                 n = rnd.max() + 1
                 cmap = plt.get_cmap("viridis")
                 for k in range(n):
                     m = rnd == k
-                    x = steps[m] - steps[m][0]
+                    if not m.any():
+                        continue
+                    x = steps[m] % run["ppo_timesteps"]
                     ax.plot(
                         x,
                         normalize(env, vals[m]) if d4rl else vals[m],
