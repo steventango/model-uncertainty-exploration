@@ -20,7 +20,9 @@ import argparse
 import csv
 import glob
 import json
+import multiprocessing
 import os
+import pickle
 from collections import defaultdict
 
 import matplotlib
@@ -58,6 +60,25 @@ def normalize(env, x):
     return np.asarray(x)
 
 
+def load_events(ev):
+    """{tag: [(step, value)]} for one event file, cached beside it."""
+    cache = ev + ".scalars.pkl"
+    if os.path.exists(cache) and os.path.getmtime(cache) >= os.path.getmtime(ev):
+        with open(cache, "rb") as f:
+            return pickle.load(f)
+    ea = EventAccumulator(
+        ev, size_guidance={"scalars": 0, "histograms": 1, "tensors": 1, "images": 1}
+    )
+    ea.Reload()
+    out = {t: [(e.step, e.value) for e in ea.Scalars(t)] for t in ea.Tags()["scalars"]}
+    with open(cache, "wb") as f:
+        pickle.dump(out, f)
+    return out
+
+
+task_dir_events = {}
+
+
 def load_task(task_dir):
     """{tag: {step: [value per seed]}} for one task, plus its parsed identity."""
     # main.py and offline_to_online.py each overwrite the launcher's config.json:
@@ -74,14 +95,10 @@ def load_task(task_dir):
         arm = "cov" if data == "cov" else reward
         data = "scratch" if data == "cov" else data
     tags = defaultdict(lambda: defaultdict(list))
-    for ev in sorted(
-        glob.glob(os.path.join(task_dir, "**", "events.*"), recursive=True)
-    ):
-        ea = EventAccumulator(ev, size_guidance={"scalars": 0})
-        ea.Reload()
-        for t in ea.Tags()["scalars"]:
-            for e in ea.Scalars(t):
-                tags[t][e.step].append(e.value)
+    for scalars in task_dir_events[task_dir]:
+        for t, points in scalars.items():
+            for step, value in points:
+                tags[t][step].append(value)
     return {
         "env": env,
         "data": data,
@@ -148,11 +165,22 @@ def probe_gain(run):
 
 
 def main(args):
-    runs = []
-    for exp in EXPERIMENTS:
-        for task in sorted(glob.glob(os.path.join(args.runs, exp, "task_*"))):
-            if os.path.exists(os.path.join(task, "config.json")):
-                runs.append(load_task(task))
+    tasks = [
+        task
+        for exp in EXPERIMENTS
+        for task in sorted(glob.glob(os.path.join(args.runs, exp, "task_*")))
+        if os.path.exists(os.path.join(task, "config.json"))
+    ]
+    files = {
+        t: sorted(glob.glob(os.path.join(t, "**", "events.*[!l]"), recursive=True))
+        for t in tasks
+    }
+    flat = [ev for t in tasks for ev in files[t]]
+    with multiprocessing.Pool(args.workers) as pool:
+        loaded = dict(zip(flat, pool.map(load_events, flat, chunksize=1)))
+    for t in tasks:
+        task_dir_events[t] = [loaded[ev] for ev in files[t]]
+    runs = [load_task(t) for t in tasks]
     os.makedirs(args.out, exist_ok=True)
     by_env = defaultdict(list)
     for r in runs:
@@ -367,4 +395,5 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--runs", default="runs")
     p.add_argument("--out", default="runs/eigsuff_plots")
+    p.add_argument("--workers", type=int, default=24)
     main(p.parse_args())
