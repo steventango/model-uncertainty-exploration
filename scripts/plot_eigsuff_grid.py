@@ -24,8 +24,8 @@ COLUMNS = [
     ("D4RL-HalfCheetah", "mr", "HalfCheetah Medium-Replay"),
     ("D4RL-Walker2d", "scratch", "Walker2d Scratch"),
     ("D4RL-Walker2d", "mr", "Walker2d Medium-Replay"),
-    ("Pendulum-v1", "scratch", "Pendulum"),
-    ("MountainCarContinuous-v0", "scratch", "MountainCar"),
+    ("Pendulum-v1", "scratch", "Pendulum (return)"),
+    ("MountainCarContinuous-v0", "scratch", "MountainCar (return)"),
 ]
 # (tag, y label, normalize D4RL returns, log scale)
 ROWS = [
@@ -50,7 +50,6 @@ SERIES = [
     (("ppo", "REIG"), "PPO (R+EIG)", "#d81b60", DOT),
     (("ppo", "cov"), "PPO (R), coverage data", "#999999", DOT),
 ]
-N_D4RL = sum(env.startswith("D4RL-") for env, _, _ in COLUMNS)
 rng = np.random.default_rng(0)
 
 
@@ -109,12 +108,13 @@ def main(args):
         figsize=(3.1 * len(COLUMNS), 2.6 * len(ROWS) + 1.0),
         squeeze=False,
     )
-    # Share y along each row: D4RL columns together (normalized score), classic
-    # columns each on their own scale for returns, everything together for MSE.
-    for r, (_, _, norm, _) in enumerate(ROWS):
-        for c in range(1, len(COLUMNS)):
-            if not norm or c < N_D4RL:
-                axes[r, c].sharey(axes[r, 0])
+    # Share y only within one metric (row) and one env (its dataset columns).
+    first = {}
+    for c, (env, _, _) in enumerate(COLUMNS):
+        first.setdefault(env, c)
+        for r in range(len(ROWS)):
+            if first[env] != c:
+                axes[r, c].sharey(axes[r, first[env]])
     for c, (env, data, title) in enumerate(COLUMNS):
         xmax = 0
         for r, (tag, ylab, norm, log) in enumerate(ROWS):
@@ -144,20 +144,12 @@ def main(args):
             for sp in ("top", "right"):
                 ax.spines[sp].set_visible(False)
             ax.tick_params(labelsize=11)
-            if c not in (0, N_D4RL) and (c < N_D4RL or not norm):
+            if first[env] != c:
                 ax.tick_params(axis="y", labelleft=False)
             if r == 0:
                 ax.set_title(title, fontsize=13)
             if c == 0:
                 ax.set_ylabel(ylab, fontsize=12, rotation=0, ha="right", va="center")
-            if c == N_D4RL:  # classic control: raw returns on their own scale
-                ax.set_ylabel(
-                    ylab.replace("Normalized\nScore", "Return") if norm else ylab,
-                    fontsize=12,
-                    rotation=0,
-                    ha="right",
-                    va="center",
-                )
             if r < len(ROWS) - 1:
                 ax.tick_params(axis="x", labelbottom=False)
         for r in range(len(ROWS)):
@@ -178,8 +170,16 @@ def main(args):
         fontsize=11,
         handlelength=2.2,
     )
-    fig.supxlabel("Step (×10$^3$)", fontsize=13)
-    fig.tight_layout(rect=(0, 0, 1, 1 - 0.9 / fig.get_figheight()))
+    H = fig.get_figheight()
+    fig.subplots_adjust(
+        left=0.085,
+        right=0.995,
+        bottom=0.6 / H,
+        top=1 - 1.25 / H,
+        wspace=0.3,
+        hspace=0.12,
+    )
+    fig.supxlabel("Step (×10$^3$)", fontsize=13, y=0.05 / H)
     os.makedirs(args.out, exist_ok=True)
     stem = os.path.join(args.out, "grid")
     fig.savefig(stem + ".png", dpi=130)
