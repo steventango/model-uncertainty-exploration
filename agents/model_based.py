@@ -28,6 +28,7 @@ from model_env import (
 from model_eval import ModelEvaluator
 from models import make_batched_model, make_batched_rngs, make_batched_train_model
 from models.base import WorldModel
+from planning_diag import PlanningDiagnostics
 from ppo import (
     make_batched_train,
     make_batched_train_state,
@@ -85,6 +86,7 @@ class ModelBasedAgent:
         val_data: ValData | None = None,
         debug: tuple[Env, str, str] | None = None,  # base_env, env name, seed-0 dir
         model_eval: ModelEvaluator | None = None,
+        planning_diag: PlanningDiagnostics | None = None,
     ):
         self.model_name = model_name
         self.model_config = model_config
@@ -105,6 +107,7 @@ class ModelBasedAgent:
         self.val_data = val_data
         self.debug = debug
         self.model_eval = model_eval
+        self.planning_diag = planning_diag
         self._train_model = make_batched_train_model(
             model_name, model_config["UPDATE_STEPS"], model_config["MINIBATCH_SIZE"]
         )
@@ -293,10 +296,28 @@ class ModelBasedAgent:
                     int(self.ppo_config["TOTAL_TIMESTEPS"]),
                 )
         trained = out["runner_state"][0]
-        return agent_state._replace(
+        new_state = agent_state._replace(
             explore=select_config_train_state(trained, self.EXPLORE),
             eval=select_config_train_state(trained, self.EVAL),
         )
+        if self.planning_diag is not None and experience.latest is not None:
+
+            def policies(state):
+                return {
+                    "explore": select_config_train_state(state, self.EXPLORE),
+                    "eval": select_config_train_state(state, self.EVAL),
+                }
+
+            def replan(state, key):
+                keys = jax.random.split(key, (len(self.loggers), num_configs))
+                # nnx.jit writes the update into ``state`` in place; new_state
+                # holds copies (select_config_train_state), so it is unaffected.
+                return self._train_ppo(state, params, keys)["runner_state"][0]
+
+            self.planning_diag.log(
+                step, train_seed[0], params, trained, policies, replan
+            )
+        return new_state
 
     def save(self, agent_state: ModelBasedState, seed_dir: str, b: int) -> None:
         save_checkpoint(

@@ -31,6 +31,7 @@ from offline_data import (
     load_jumpstart_transitions,
     load_offline_transitions,
 )
+from planning_diag import PlanningDiagnostics
 from plant_env import PlantEnv, PlantEnvParams
 from ppo import make_rollout
 from wrappers import (
@@ -531,6 +532,18 @@ def main(args: Args):
             if args.model_eval.enabled
             else None
         )
+        planning_diag = None
+        if args.diag_every or args.probe_every:
+            planning_diag = PlanningDiagnostics(
+                env,
+                env_params,
+                _wrap_env(model_env, discrete),
+                eval_config,
+                loggers,
+                args.diag_every,
+                args.probe_every,
+                args.probe_rounds,
+            )
         if args.solver == "mbpo":
             agent = agents.mbpo.MBPOAgent(
                 model_name=args.model.name,
@@ -547,6 +560,7 @@ def main(args: Args):
                 loggers=loggers,
                 val_data=val_data,
                 model_eval=model_eval,
+                planning_diag=planning_diag,
             )
         else:
             agent = ModelBasedAgent(
@@ -569,6 +583,7 @@ def main(args: Args):
                 val_data=val_data,
                 debug=(base_env, args.env, seed_dirs[0]) if debug else None,
                 model_eval=model_eval,
+                planning_diag=planning_diag,
             )
 
     if args.offline:
