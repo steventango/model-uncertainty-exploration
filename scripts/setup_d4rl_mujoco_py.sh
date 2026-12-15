@@ -16,7 +16,10 @@ if [ ! -d "$MUJOCO/bin" ]; then
     | tar xz -C "$(dirname "$MUJOCO")"
 fi
 uv venv -q --allow-existing -p 3.10 "$VENV"
-VIRTUAL_ENV=$VENV uv pip install -q --reinstall-package mujoco-py \
+# mujoco-py's build strips the rpath to gcc's libgomp; hosts without a system
+# libgomp (e.g. Rocky) find this copy on the server's LD_LIBRARY_PATH.
+[ -e "$MUJOCO/bin/libgomp.so.1" ] || cp -L "$(${CC:-gcc} -print-file-name=libgomp.so.1)" "$MUJOCO/bin/"
+VIRTUAL_ENV=$VENV uv pip install -q --link-mode=copy --reinstall-package mujoco-py \
   "mujoco-py==2.1.2.14" "cython<3" "numpy<1.24" patchelf
 PKG=$("$VENV/bin/python" -c 'import importlib.util, os; print(os.path.dirname(importlib.util.find_spec("mujoco_py").origin))')
 rm -rf "$PKG"/generated/_pyxbld_* "$PKG"/generated/*linuxcpu*
