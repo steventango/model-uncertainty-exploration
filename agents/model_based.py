@@ -27,13 +27,13 @@ from model_env import (
 )
 from models import make_batched_model, make_batched_rngs, make_batched_train_model
 from models.base import WorldModel
+from planning_diag import copy_state
 from ppo import (
     make_batched_train,
     make_batched_train_state,
     select_config_train_state,
     unstack_train_state,
 )
-from planning_diag import copy_state
 from rnd import RND, make_rnd, make_train_rnd
 
 # obs, act, true delta obs, true reward, true terminated
