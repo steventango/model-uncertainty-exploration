@@ -1,3 +1,4 @@
+import dataclasses
 from itertools import product
 
 from slurm.grid import CLASSIC_ENVS, Experiment, RunConfig, sweep
@@ -393,6 +394,189 @@ classic_plan_every_cheap_model_long_variants = Experiment(
     ),
 )
 
+# EIG sufficiency (2026-12-15): is an EIG exploration bonus by itself enough for
+# model-based RL to learn, once the other reasons it might not are ruled out?
+#   solvers: MBPO (--solver mbpo, SAC on branched model rollouts) and model-based
+#            PPO (PPO re-trained in the model every real rollout)
+#   reward of the data-collecting (explore) learner: R (alpha 1, beta 0),
+#            R+EIG (alpha 1, beta 1), EIG (alpha 0, beta 1); the evaluated learner
+#            always plans on R in the same model
+#   data:    scratch, or D4RL medium-replay jumpstart (D4RL envs only)
+#   baseline "cov": R-only planner whose model starts from 1M uniform-coverage
+#            transitions with true next states (scripts/make_coverage_dataset.py)
+# Every run logs eval/mean_return, model_return/* (return inside the model),
+# probe/* (frozen-model planning probe) and model_eval/* (model error on held-out
+# D4RL rows, the coverage set, rollout states re-simulated in the engine, and the
+# newest online data).
+EIG_REWARDS = {"R": (1.0, 0.0), "REIG": (1.0, 1.0), "EIG": (0.0, 1.0)}
+_EIG_D4RL_DATA = {
+    "D4RL-HalfCheetah": "d4rl:halfcheetah-medium-replay-v2",
+    "D4RL-Walker2d": "d4rl:walker2d-medium-replay-v2",
+}
+_EIG_COMMON = (
+    ("eval_every", 5000),
+    ("eval_episodes", 10),
+    ("model_eval.enabled", True),
+    ("clip_obs_to_data", True),
+)
+_EIG_D4RL_MODEL = (("model.epinet.learnable_hidden_dim", 128),)
+_EIG_MBPO = (
+    ("solver", "mbpo"),
+    ("steps_per_rollout", 250),
+    ("sac.rollout_chunk", 10000),  # memory only: same rollouts, chunked
+)
+
+
+def _eig_run(solver, env, reward, data, max_steps, extra=()):
+    alpha, beta = EIG_REWARDS[reward]
+    d4rl = env.startswith("D4RL-")
+    diag = max_steps // 20
+    ov = _EIG_COMMON + (
+        ("max_steps", max_steps),
+        ("diag_every", diag),
+        ("probe_every", max_steps // 4),
+        ("probe_rounds", 3),
+        ("model_eval.every", diag),
+    )
+    if solver == "mbpo":
+        ov += _EIG_MBPO
+        if data is not None:
+            ov += (("sac.jumpstart", "full"),)
+    else:
+        ov += PPO_BUDGET[env]
+    if data is not None:
+        ov += (("offline_dataset", data),)
+    if d4rl:
+        ov += _EIG_D4RL_MODEL
+    tag = {None: "scratch"}.get(
+        data, "cov" if data and data.startswith("coverage") else "mr"
+    )
+    return RunConfig(
+        env=env,
+        alpha=alpha,
+        beta=beta,
+        mode="sample",
+        bonus="eig",
+        label=f"{solver}_{reward}_{tag}",
+        overrides=ov + tuple(extra),
+    )
+
+
+# Model-based PPO budget per real rollout (steps_per_rollout real steps, then PPO
+# re-trained in the model for total_timesteps). Filled in from local timing.
+PPO_BUDGET = {
+    "D4RL-HalfCheetah": (("steps_per_rollout", 1000),),
+    "D4RL-Walker2d": (("steps_per_rollout", 1000),),
+    "Pendulum-v1": (("steps_per_rollout", 200),),
+    "MountainCarContinuous-v0": (("steps_per_rollout", 999),),
+}
+EIG_CLASSIC_STEPS = {"Pendulum-v1": 20_000, "MountainCarContinuous-v0": 50_000}
+
+
+def _eig_grid(solver, envs, steps_of, d4rl):
+    runs = []
+    for env in envs:
+        datas = [None] + ([_EIG_D4RL_DATA[env]] if d4rl else [])
+        for data in datas:
+            for reward in EIG_REWARDS:
+                runs.append(_eig_run(solver, env, reward, data, steps_of(env)))
+        runs.append(_eig_run(solver, env, "R", f"coverage:{env}", steps_of(env)))
+    return tuple(runs)
+
+
+_D4RL_ENVS = tuple(_EIG_D4RL_DATA)
+eigsuff_d4rl_mbpo = Experiment(
+    name="eigsuff_d4rl_mbpo",
+    configs=_eig_grid("mbpo", _D4RL_ENVS, lambda e: 100_000, d4rl=True),
+    num_seeds=5,
+    time_limit="3:00:00",
+    memory_gb=64,
+    vram_gb=20,
+    description="EIG sufficiency, MBPO x {R,R+EIG,EIG} x {HalfCheetah,Walker2d} x {scratch,medium-replay} + coverage",
+)
+eigsuff_d4rl_ppo = Experiment(
+    name="eigsuff_d4rl_ppo",
+    configs=_eig_grid("ppo", _D4RL_ENVS, lambda e: 100_000, d4rl=True),
+    num_seeds=5,
+    time_limit="3:00:00",
+    memory_gb=64,
+    vram_gb=20,
+    description="EIG sufficiency, model-based PPO x {R,R+EIG,EIG} x {HalfCheetah,Walker2d} x {scratch,medium-replay} + coverage",
+)
+eigsuff_classic = Experiment(
+    name="eigsuff_classic",
+    configs=(
+        *_eig_grid("mbpo", tuple(EIG_CLASSIC_STEPS), EIG_CLASSIC_STEPS.get, d4rl=False),
+        *_eig_grid("ppo", tuple(EIG_CLASSIC_STEPS), EIG_CLASSIC_STEPS.get, d4rl=False),
+    ),
+    num_seeds=10,
+    time_limit="3:00:00",
+    memory_gb=32,
+    vram_gb=10,
+    description="EIG sufficiency on Pendulum / MountainCarContinuous: {MBPO, MB-PPO} x {R,R+EIG,EIG} + coverage",
+)
+
+
+def _eig_o2o(algo, env, data):
+    ov = (("env", env), ("algo", algo), ("online_steps", 100_000))
+    if data is not None:
+        ov += (("dataset", data),)
+        if algo != "sac":
+            ov += (("tau", 0.5),)  # InAC README, medrep (HalfCheetah and Walker2d)
+    return RunConfig(
+        env=env,
+        alpha=0.0,
+        beta=0.0,
+        mode="-",
+        model="-",
+        script="offline_to_online.py",
+        overrides=ov,
+    )
+
+
+eigsuff_o2o = Experiment(
+    name="eigsuff_o2o",
+    configs=tuple(
+        _eig_o2o(algo, env, data)
+        for env in _D4RL_ENVS
+        for algo, data in (
+            ("sac", None),
+            ("sac", _EIG_D4RL_DATA[env]),
+            ("inac", _EIG_D4RL_DATA[env]),
+            ("sac_from_inac", _EIG_D4RL_DATA[env]),
+        )
+    ),
+    num_seeds=5,
+    time_limit="3:00:00",
+    memory_gb=64,
+    vram_gb=20,
+    description="EIG sufficiency baselines: SAC (scratch, prefilled), InAC, SAC-from-InAC on medium-replay",
+)
+
+# SAC on real data for the classic envs: the model-free reference for the
+# classic MBPO/PPO arms (same step budgets, 10 seeds like eigsuff_classic).
+eigsuff_sac_classic = Experiment(
+    name="eigsuff_sac_classic",
+    configs=tuple(
+        dataclasses.replace(
+            _eig_o2o("sac", env, None),
+            overrides=(
+                ("env", env),
+                ("algo", "sac"),
+                ("online_steps", steps),
+                ("random_steps", 1000),
+                ("eval_every", 1000),
+            ),
+        )
+        for env, steps in EIG_CLASSIC_STEPS.items()
+    ),
+    num_seeds=10,
+    time_limit="3:00:00",
+    memory_gb=32,
+    vram_gb=10,
+    description="EIG sufficiency baseline: SAC from scratch on Pendulum and MountainCarContinuous",
+)
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -449,5 +633,10 @@ EXPERIMENTS: dict[str, Experiment] = {
         classic_plan_every_cheap_model_long,
         classic_plan_every_cheap_model_long_variants,
         small_experiment,
+        eigsuff_d4rl_mbpo,
+        eigsuff_d4rl_ppo,
+        eigsuff_classic,
+        eigsuff_o2o,
+        eigsuff_sac_classic,
     )
 }
