@@ -1,17 +1,20 @@
 """offline_to_online.py: SAC fine-tuning starts from the offline InAC, gymnax
-envs act on [-1, 1] actions, and every arm runs end to end."""
+envs act on [-1, 1] actions, every arm runs end to end, and a Slurm task's argv
+parses into the script's Args."""
 
 import h5py
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+import tyro
 from flax import nnx
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
 import inac
 import offline_to_online as o2o
 from config import SACConfig
+from slurm import grid
 
 
 def test_sac_fine_tunes_the_offline_inac_networks():
@@ -124,3 +127,33 @@ def test_every_arm_runs_on_pendulum(tmp_path, algo, prefill):
         assert offline_steps == ([] if algo == "sac" else [10, 20])
         online = "online/critic" if algo == "inac" else "online/critic_loss"
         assert [step for step, _ in scalars[online]] == [10, 20]
+
+
+def test_slurm_task_argv_parses_into_args():
+    overrides = (
+        ("env", "D4RL-Walker2d"),
+        ("algo", "sac_from_inac"),
+        ("dataset", "d4rl:walker2d-medium-replay-v2"),
+        ("tau", 0.5),
+    )
+    cfg = grid.RunConfig(
+        env="D4RL-Walker2d",
+        alpha=0.0,
+        beta=0.0,
+        mode="-",
+        model="-",
+        script="offline_to_online.py",
+        overrides=overrides,
+    )
+    exp = grid.Experiment(name="o2o", configs=(cfg,), base_seed=3, num_seeds=5)
+    argv = grid._main_argv(exp, 0)
+    assert argv[0] == "offline_to_online.py"
+    assert tyro.cli(o2o.Args, args=argv[1:]) == o2o.Args(
+        env="D4RL-Walker2d",
+        algo="sac_from_inac",
+        dataset="d4rl:walker2d-medium-replay-v2",
+        tau=0.5,
+        seed=3,
+        num_seeds=5,
+        log_dir=str(exp.log_dir(0)),
+    )
