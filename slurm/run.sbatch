@@ -24,6 +24,8 @@ if [[ ! -d "$project_root/.venv" ]]; then
     exit 1
 fi
 
+# Uniform-coverage datasets for --model-eval and --offline-dataset coverage:<env>.
+export MODEL_EVAL_COVERAGE_DIR="${MODEL_EVAL_COVERAGE_DIR:-${SCRATCH:?SCRATCH not set}/data/coverage}"
 # Run from a private clone at the submitted commit, so later `cluv sync` calls can't change
 # the code or virtualenv before a submitted job runs
 : "${GIT_COMMIT:?GIT_COMMIT not set; submit with cluv}"
