@@ -39,6 +39,11 @@ EXPERIMENTS = (
     "eigsuff_d4rl_ppo",
     "eigsuff_classic",
     "eigsuff_o2o",
+    "eigsuff_sac_classic",
+    # Reruns without GPU determinism; listed last so they replace the
+    # time-limited runs above in plot_eigsuff_grid.py.
+    "eigsuff_d4rl_mbpo_nd",
+    "eigsuff_classic_mbpo_nd",
 )
 # D4RL d4rl/infos.py: every v2 dataset uses the env's -random-v0 reference scores.
 D4RL_REF = {"halfcheetah": (-280.178953, 12135.0), "walker2d": (1.629008, 4592.3)}
