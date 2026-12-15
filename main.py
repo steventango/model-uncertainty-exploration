@@ -429,6 +429,8 @@ def main(args: Args):
                 env=env,
                 env_params=env_params,
                 model_env=model_env,
+                alpha=args.alpha,
+                beta=args.beta,
                 loggers=loggers,
                 val_data=val_data,
             )
