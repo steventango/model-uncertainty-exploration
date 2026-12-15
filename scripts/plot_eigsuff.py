@@ -65,7 +65,7 @@ def load_events(ev):
     cache = ev + ".scalars.pkl"
     if os.path.exists(cache) and os.path.getmtime(cache) >= os.path.getmtime(ev):
         with open(cache, "rb") as f:
-            return pickle.load(f)
+            return thin(pickle.load(f))
     ea = EventAccumulator(
         ev, size_guidance={"scalars": 0, "histograms": 1, "tensors": 1, "images": 1}
     )
@@ -73,7 +73,15 @@ def load_events(ev):
     out = {t: [(e.step, e.value) for e in ea.Scalars(t)] for t in ea.Tags()["scalars"]}
     with open(cache, "wb") as f:
         pickle.dump(out, f)
-    return out
+    return thin(out)
+
+
+def thin(scalars, keep=3000):
+    """At most `keep` evenly spaced points per tag: PPO logs every update."""
+    return {
+        t: pts[:: -(-len(pts) // keep)] if len(pts) > keep else pts
+        for t, pts in scalars.items()
+    }
 
 
 task_dir_events = {}
