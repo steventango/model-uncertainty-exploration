@@ -16,10 +16,12 @@ on the task reward ``r`` and is evaluated deterministically (tanh of the mean).
 
 With ``--offline-dataset``, the buffer's first ``size - step`` rows are offline
 data and the first update comes before any real-env step: the model fits them,
-and SAC trains for ``offline_env_steps`` steps' worth (``--sac.jumpstart full``)
-or waits for online data (``model``, whose SAC never samples the offline rows).
+and SAC trains for ``offline_env_steps`` steps' worth (``--sac.jumpstart full``),
+waits for online data (``model``, whose SAC never samples the offline rows), or
+starts from actors and critics that offline InAC trained on them (``inac``).
 """
 
+import math
 import os
 import time
 from typing import Any, ClassVar, NamedTuple
@@ -31,6 +33,7 @@ import orbax.checkpoint as ocp
 from flax import nnx
 from gymnax.environments import environment, spaces
 
+import inac
 import validation
 from agents.base import Config, Env, Experience, PolicyState
 from batching import seed_slice, vsplit
@@ -40,7 +43,7 @@ from model_env import ModelEnvironment, ModelEnvState
 from models import make_batched_model, make_batched_rngs, make_batched_train_model
 from models.base import WorldModel
 from ppo import unstack_train_state
-from sac import SAC, SACPolicy, SACState
+from sac import SAC, SACActor, SACCritic, SACPolicy, SACState
 
 
 class ModelBuffer(NamedTuple):
@@ -90,6 +93,137 @@ def _masked_mean_std(x, lo, count):
     mean = jnp.mean(x, axis=0, where=mask)
     std = jnp.sqrt(jnp.mean((x - mean) ** 2, axis=0, where=mask))
     return mean, std + 1e-6
+
+
+class _InACPolicy(nnx.Module):
+    """A SAC actor as inac.py calls a policy: obs -> action distribution."""
+
+    def __init__(self, actor: SACActor):
+        self.actor = actor
+
+    def __call__(self, obs):
+        return self.actor.dist(obs)[0]
+
+
+class _InACTwinQ(nnx.Module):
+    """A SAC critic as inac.py calls one: (min Q, Q1, Q2)."""
+
+    def __init__(self, critic: SACCritic):
+        self.critic = critic
+
+    def __call__(self, obs, action):
+        q1, q2 = self.critic(obs, action)
+        return jnp.minimum(q1, q2), q1, q2
+
+
+class _InACValue(nnx.Module):
+    """InAC's V(s), on obs normalized as the SAC networks normalize them."""
+
+    def __init__(self, obs_dim, hidden_dim, mean, std, *, rngs):
+        self.net = inac.MLP(obs_dim, hidden_dim, 1, rngs=rngs)
+        self.obs_mean = nnx.Variable(mean)
+        self.obs_std = nnx.Variable(std)
+
+    def __call__(self, obs):
+        return self.net((obs - self.obs_mean[...]) / self.obs_std[...])
+
+
+class _SACInAC(inac.InACAgent):
+    """InAC on one SAC learner: its actor is pi, its critics q and q_target. The
+    behaviour policy (a fresh SAC actor) and V(s) exist for InAC only."""
+
+    def __init__(self, sac: SAC, s: SACState, key):
+        k_beh, k_value = jax.random.split(key)
+        mean, std = s.actor["obs_mean"][...], s.actor["obs_std"][...]
+        beh = sac.set_obs_stats(sac.init(k_beh), mean, std).actor
+        self.pi = _InACPolicy(sac.actor(s.actor))
+        self.beh_pi = _InACPolicy(sac.actor(beh))
+        self.q = _InACTwinQ(nnx.merge(sac.critic_def, s.critic))
+        self.q_target = _InACTwinQ(nnx.merge(sac.critic_def, s.target))
+        self.value_net = _InACValue(
+            sac.obs_dim, sac.cfg.hidden_dim, mean, std, rngs=nnx.Rngs(k_value)
+        )
+
+
+def inac_pretrain(sac: SAC, s: SACState, data: dict, size: int, key):
+    """Offline InAC (:func:`inac.inac_update`) on SAC learners ``s`` (B seeds, L
+    learners): ``sac.cfg.inac_updates`` updates at temperature ``inac_tau`` on
+    rows [0, size) of each seed's ``data``, inac.py's dataset dict with a leading
+    seed axis and actions in SAC's [-1, 1]. ``key``: one per seed.
+
+    Returns the learners, normalizing obs with the stats of those rows, with
+    InAC's actor and critics, alpha ``inac_tau`` and, with ``keep_inac_entropy``,
+    the InAC policy's entropy on the data's states as the target entropy; and
+    InAC's losses, (B, L), averaged over the last chunk of updates.
+    """
+    cfg = sac.cfg
+    # Updates per jitted call: at most 10_000, and a divisor of inac_updates.
+    chunk = math.gcd(cfg.inac_updates, 10_000)
+    train = inac.make_offline_train(
+        {
+            "TAU": cfg.inac_tau,
+            "GAMMA": cfg.gamma,
+            "POLYAK": 1.0 - cfg.tau,
+            "EPS": 1e-8,
+            "EXP_THRESHOLD": 1e4,
+            "BATCH_SIZE": cfg.batch_size,
+            "OFFLINE_UPDATES": chunk,
+        }
+    )
+    # Inside (-1, 1), where the tanh-Gaussian log-probabilities are finite.
+    data = {**data, "action": jnp.clip(data["action"], -0.999, 0.999)}
+    mean, std = jax.vmap(_masked_mean_std, in_axes=(0, None, None))(
+        data["obs"], 0, size
+    )
+    s = jax.vmap(jax.vmap(sac.set_obs_stats, in_axes=(0, None, None)))(s, mean, std)
+
+    def make(s, key):
+        agent = _SACInAC(sac, s, key)
+        return agent, inac.InACOptimizers(agent, cfg.lr)
+
+    one = seed_slice(s, (0, 0))
+    graphdef = nnx.graphdef(nnx.eval_shape(make, one, jax.random.key(0)))
+
+    def init(s, key):
+        return nnx.state(make(s, key))
+
+    def run(state, data, key):
+        agent, optimizers = nnx.merge(graphdef, state)
+        losses = train(agent, optimizers, data, size, key)
+        return nnx.state((agent, optimizers)), jax.tree.map(jnp.mean, losses)
+
+    def finish(s, state, obs, key):
+        agent, _ = nnx.merge(graphdef, state)
+        target_entropy = s.target_entropy
+        if cfg.keep_inac_entropy:
+            k_idx, k_pi = jax.random.split(key)
+            idx = jax.random.randint(k_idx, (10_000,), 0, size)
+            _, logp = agent.pi(obs[idx]).sample_and_log_prob(seed=k_pi)
+            target_entropy = -logp.mean()
+        return s._replace(
+            actor=nnx.state(agent.pi.actor),
+            critic=nnx.state(agent.q.critic),
+            target=nnx.state(agent.q_target.critic),
+            log_alpha=jnp.full_like(s.log_alpha, jnp.log(cfg.inac_tau)),
+            target_entropy=target_entropy,
+        )
+
+    def per_learner(f, *in_axes):  # vmapped over seeds, then learners
+        return jax.jit(jax.vmap(jax.vmap(f, in_axes=in_axes)))
+
+    L = s.log_alpha.shape[1]
+    key, k_init = vsplit(key, 2)
+    state = per_learner(init, 0, 0)(s, vsplit(k_init, L).T)
+    run = per_learner(run, 0, None, 0)
+    t0 = time.perf_counter()
+    for done in range(chunk, cfg.inac_updates + 1, chunk):
+        key, k_run = vsplit(key, 2)
+        state, losses = run(state, data, vsplit(k_run, L).T)
+        if done % 100_000 == 0 or done == cfg.inac_updates:
+            q = float(losses["q_info"].mean())
+            print(f"InAC {done} updates, {time.perf_counter() - t0:.0f}s, q {q:.1f}")
+    finish = per_learner(finish, 0, 0, None, 0)
+    return finish(s, state, data["obs"], vsplit(key, L).T), losses
 
 
 class MBPOAgent:
@@ -379,6 +513,8 @@ class MBPOAgent:
                 val_keys,
             )
 
+        if experience.latest is None and self.cfg.jumpstart == "inac":
+            return self._inac_jumpstart(agent_state, experience, sac_keys)
         n_offline = experience.size - experience.step
         lo = n_offline if self.cfg.jumpstart == "model" else 0  # first row SAC sees
         if experience.latest is None:  # jumpstart update, before any real-env step
@@ -425,11 +561,38 @@ class MBPOAgent:
         log_time(self.loggers, "time/sac_train_s", t0, step)
         if not n_offline:
             metrics = {k: v for k, v in metrics.items() if "offline" not in k}
+        self._log_learners(metrics, step)
+        return agent_state._replace(sac=sac_state, model_buffer=model_buffer)
+
+    def _inac_jumpstart(
+        self, agent_state: MBPOState, experience: Experience, key: jax.Array
+    ) -> MBPOState:
+        """Both learners start from offline InAC on the buffer's offline rows."""
+        buffer = experience.buffer
+        data = {
+            "obs": buffer.obs,
+            "action": self.to_env.inverse(buffer.action),
+            "reward": buffer.raw_reward,
+            "terminated": buffer.terminated,
+            "next_obs": buffer.info["final_observation"],
+        }
+        t0 = time.perf_counter()
+        sac_state, losses = inac_pretrain(
+            self.sac, agent_state.sac, data, experience.size, key
+        )
+        jax.block_until_ready(sac_state)
+        log_time(self.loggers, "time/inac_pretrain_s", t0, experience.step)
+        metrics = {f"inac_{k}": v for k, v in losses.items()}
+        metrics["target_entropy"] = sac_state.target_entropy
+        self._log_learners(metrics, experience.step)
+        return agent_state._replace(sac=sac_state)
+
+    def _log_learners(self, metrics: dict, step: int) -> None:
+        """Logs each (B, L) metric as sac_explore/<k> and sac_eval/<k>."""
         for b, logger in enumerate(self.loggers):
             for name, c in (("explore", self.EXPLORE), ("eval", self.EVAL)):
                 for k, v in metrics.items():
                     logger.log_scalar(f"sac_{name}/{k}", float(v[b, c]), step)
-        return agent_state._replace(sac=sac_state, model_buffer=model_buffer)
 
     def save(self, agent_state: MBPOState, seed_dir: str, b: int) -> None:
         checkpointer = ocp.StandardCheckpointer()
