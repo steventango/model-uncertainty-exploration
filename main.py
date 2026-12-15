@@ -7,7 +7,6 @@ from datetime import datetime
 import gymnax
 import jax
 import jax.numpy as jnp
-import numpy as np
 import tyro
 from flax import nnx
 from gymnax.environments import spaces
@@ -434,23 +433,6 @@ def main(args: Args):
             offline, data_obs_space, data_act_space, behaviour_return = load(
                 args.offline_dataset, **excl
             )
-            if args.env.endswith("-SinCos") and data_obs_space.shape == (17,):
-                # Raw-angle D4RL HalfCheetah rows -> the env's sin/cos encoding.
-                from gymnax.environments import spaces as gspaces
-
-                from model_eval import to_sincos
-
-                offline = offline._replace(
-                    obs=jnp.asarray(to_sincos(np.asarray(offline.obs))),
-                    raw_obs=jnp.asarray(to_sincos(np.asarray(offline.raw_obs))),
-                    info={
-                        **offline.info,
-                        "final_observation": jnp.asarray(
-                            to_sincos(np.asarray(offline.info["final_observation"]))
-                        ),
-                    },
-                )
-                data_obs_space = gspaces.Box(-jnp.inf, jnp.inf, (18,))
             if (
                 data_obs_space.shape != obs_space.shape
                 or data_act_space.shape != action_space.shape

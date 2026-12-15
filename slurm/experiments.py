@@ -409,7 +409,7 @@ classic_plan_every_cheap_model_long_variants = Experiment(
 # newest online data).
 EIG_REWARDS = {"R": (1.0, 0.0), "REIG": (1.0, 1.0), "EIG": (0.0, 1.0)}
 _EIG_D4RL_DATA = {
-    "D4RL-HalfCheetah-SinCos": "d4rl:halfcheetah-medium-replay-v2",
+    "D4RL-HalfCheetah": "d4rl:halfcheetah-medium-replay-v2",
     "D4RL-Walker2d": "d4rl:walker2d-medium-replay-v2",
 }
 _EIG_COMMON = (
@@ -418,18 +418,11 @@ _EIG_COMMON = (
     ("model_eval", True),
     ("clip_obs_to_data", True),
 )
-_EIG_D4RL_MODEL = (
-    ("model.epinet.learnable_hidden_dim", 128),
-    ("model.epinet.prior", "rfn"),
-    ("model.epinet.rfn_features", 256),
-    ("model.epinet.rfn_lengthscale", 10.0),
-)
+_EIG_D4RL_MODEL = (("model.epinet.learnable_hidden_dim", 128),)
 _EIG_MBPO = (
     ("solver", "mbpo"),
     ("steps_per_rollout", 250),
-    ("sac.rollout_chunk", 10000),
-    ("sac.soft_reset", 0.5),
-    ("sac.soft_reset_scope", "both"),
+    ("sac.rollout_chunk", 10000),  # memory only: same rollouts, chunked
 )
 
 
@@ -446,8 +439,6 @@ def _eig_run(solver, env, reward, data, max_steps, extra=()):
     )
     if solver == "mbpo":
         ov += _EIG_MBPO
-        if d4rl:
-            ov += (("sac.target_entropy", -3),)
         if data is not None:
             ov += (("sac.jumpstart", "full"),)
     else:
@@ -456,12 +447,14 @@ def _eig_run(solver, env, reward, data, max_steps, extra=()):
         ov += (("offline_dataset", data),)
     if d4rl:
         ov += _EIG_D4RL_MODEL
-    tag = {None: "scratch"}.get(data, "cov" if data and data.startswith("coverage") else "mr")
+    tag = {None: "scratch"}.get(
+        data, "cov" if data and data.startswith("coverage") else "mr"
+    )
     return RunConfig(
         env=env,
         alpha=alpha,
         beta=beta,
-        mode="mean" if solver == "mbpo" else "sample",
+        mode="sample",
         bonus="eig",
         label=f"{solver}_{reward}_{tag}",
         overrides=ov + tuple(extra),
@@ -471,7 +464,7 @@ def _eig_run(solver, env, reward, data, max_steps, extra=()):
 # Model-based PPO budget per real rollout (steps_per_rollout real steps, then PPO
 # re-trained in the model for total_timesteps). Filled in from local timing.
 PPO_BUDGET = {
-    "D4RL-HalfCheetah-SinCos": (("steps_per_rollout", 1000),),
+    "D4RL-HalfCheetah": (("steps_per_rollout", 1000),),
     "D4RL-Walker2d": (("steps_per_rollout", 1000),),
     "Pendulum-v1": (("steps_per_rollout", 200),),
     "MountainCarContinuous-v0": (("steps_per_rollout", 999),),
