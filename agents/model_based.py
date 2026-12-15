@@ -25,6 +25,7 @@ from model_env import (
     data_obs_bounds,
     reset_weights,
 )
+from model_eval import ModelEvaluator
 from models import make_batched_model, make_batched_rngs, make_batched_train_model
 from models.base import WorldModel
 from ppo import (
@@ -83,6 +84,7 @@ class ModelBasedAgent:
         clip_obs_to_data: bool = False,
         val_data: ValData | None = None,
         debug: tuple[Env, str, str] | None = None,  # base_env, env name, seed-0 dir
+        model_eval: ModelEvaluator | None = None,
     ):
         self.model_name = model_name
         self.model_config = model_config
@@ -102,6 +104,7 @@ class ModelBasedAgent:
         self.clip_obs_to_data = clip_obs_to_data
         self.val_data = val_data
         self.debug = debug
+        self.model_eval = model_eval
         self._train_model = make_batched_train_model(
             model_name, model_config["UPDATE_STEPS"], model_config["MINIBATCH_SIZE"]
         )
@@ -162,6 +165,10 @@ class ModelBasedAgent:
     ) -> ModelBasedState:
         val_keys, plot_seed, unc_seed, ts_seed, train_seed, rnd_key = vsplit(key, 6)
         step = experience.step
+        ev = self.model_eval
+        eval_due = ev is not None and ev.due(experience)
+        if eval_due:
+            ev.online(self.loggers, agent_state.models, experience, val_keys[0])
 
         t0 = time.perf_counter()
         history = self._train_model(
@@ -175,6 +182,8 @@ class ModelBasedAgent:
         log_time(self.loggers, "time/model_train_s", t0, step)
         for b, logger in enumerate(self.loggers):
             logger.log_loss_history(seed_slice(history, b), experience.rollout)
+        if eval_due:
+            ev.heldout_sets(self.loggers, agent_state.models, val_keys[0], step)
 
         if self.val_data is not None:
             t0 = time.perf_counter()

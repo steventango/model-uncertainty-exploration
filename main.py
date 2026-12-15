@@ -24,6 +24,7 @@ from environments.bsuite.deep_sea import DeepSea
 from environments.d4rl_remote import D4RL_ENVS, make_d4rl_env
 from logger import ExperimentLogger, log_eval, log_time
 from model_env import ModelEnvironment
+from model_eval import ModelEvaluator, coverage_path
 from models.base import head_out_features
 from offline_data import (
     AREA_INDEX,
@@ -407,19 +408,24 @@ def main(args: Args):
         offline = None
         hparams_offline = {}
         if args.offline_dataset is not None:
-            print(f"Loading offline dataset: {args.offline_dataset}")
-            offline, behaviour_return = load_jumpstart_transitions(args.offline_dataset)
+            dataset = args.offline_dataset
+            if dataset.startswith("coverage:"):  # scripts/make_coverage_dataset.py
+                dataset = coverage_path(dataset.removeprefix("coverage:") or args.env)
+            print(f"Loading offline dataset: {dataset}")
+            # Model eval scores the held-out rows, so the model must not fit them.
+            n_heldout = args.model_eval.heldout if args.model_eval.enabled else 0
+            offline, behaviour_return = load_jumpstart_transitions(dataset, n_heldout)
             obs_shape, act_shape = offline.obs.shape[1:], offline.action.shape[1:]
             if obs_shape != obs_space.shape or act_shape != action_space.shape:
                 raise ValueError(
-                    f"{args.offline_dataset} shapes (obs {obs_shape}, action "
+                    f"{dataset} shapes (obs {obs_shape}, action "
                     f"{act_shape}) do not match {args.env} (obs {obs_space.shape}, "
                     f"action {action_space.shape})"
                 )
             n_offline = offline.obs.shape[0]
             dataset_size += n_offline
             hparams_offline = {
-                "offline_dataset": args.offline_dataset,
+                "offline_dataset": dataset,
                 "N_offline": n_offline,
                 "behaviour_return": behaviour_return,
             }
@@ -520,6 +526,11 @@ def main(args: Args):
             max_steps_in_episode=args.rollout_length,
             uncertainty_threshold=args.uncertainty_threshold,
         )
+        model_eval = (
+            ModelEvaluator(env, args.env, args.model_eval)
+            if args.model_eval.enabled
+            else None
+        )
         if args.solver == "mbpo":
             agent = agents.mbpo.MBPOAgent(
                 model_name=args.model.name,
@@ -535,6 +546,7 @@ def main(args: Args):
                 beta=args.beta,
                 loggers=loggers,
                 val_data=val_data,
+                model_eval=model_eval,
             )
         else:
             agent = ModelBasedAgent(
@@ -556,6 +568,7 @@ def main(args: Args):
                 clip_obs_to_data=args.clip_obs_to_data,
                 val_data=val_data,
                 debug=(base_env, args.env, seed_dirs[0]) if debug else None,
+                model_eval=model_eval,
             )
 
     if args.offline:

@@ -124,6 +124,23 @@ class SACConfig:
 
 
 @dataclass(frozen=True)
+class ModelEvalConfig:
+    """World-model evaluation that compares across runs (model_eval.py), for
+    --solver mbpo and model-based PPO: accuracy, marginal and joint NLL, and EIG-error
+    ranking on held-out D4RL rows (left out of --offline-dataset), held-out rows of
+    the env's uniform-coverage file, MBPO's rollout states re-simulated in the true
+    engine, and the newest online transitions. Runs whenever the env step crosses a
+    multiple of ``every``, and on the jumpstart update."""
+
+    enabled: bool = False
+    every: int = 1000
+    heldout: int = 2000  # rows per held-out file
+    rollouts: int = 1000  # rollout start states per learner (MBPO)
+    samples: int = 100  # epistemic indices M
+    sigma: float = 0.1  # observation-noise std, in units of the fixed scale
+
+
+@dataclass(frozen=True)
 class RNDConfig:
     """Random Network Distillation bonus (--explore-bonus rnd)."""
 
@@ -173,6 +190,7 @@ class Args:
     label: str = ""
     ppo: PPOConfig = field(default_factory=PPOConfig)
     sac: SACConfig = field(default_factory=SACConfig)
+    model_eval: ModelEvalConfig = field(default_factory=ModelEvalConfig)
     rnd: RNDConfig = field(default_factory=RNDConfig)
     model: ModelConfig = field(default_factory=ENNConfig)
 
@@ -205,6 +223,8 @@ class Args:
                     "--offline-dataset needs --model enn (BLR places one RBF "
                     "center per stored datapoint)"
                 )
+        if self.model_eval.enabled and self.offline:
+            raise ValueError("--model-eval.enabled needs an online env")
 
 
 def candidate_configs(m):
