@@ -8,9 +8,11 @@ steps of the latest rollout, in chunks of ``rollout_freq`` steps:
   * takes ``updates_per_step * rollout_freq`` SAC gradient steps on batches that
     are ``real_ratio`` real data and the rest model data.
 
-SAC learns the task reward. Its state carries a learner axis after the seed axis
-so that more learners can share the world model; here there is one, which both
-acts (sampling) and is evaluated (tanh of the mean).
+As in :class:`agents.model_based.ModelBasedAgent`, two SAC learners per seed
+share the world model, each with its own model buffer of its own rollouts:
+explore trains on ``alpha * r + beta * u(s, a)`` (``u`` the model's uncertainty
+bonus, ``--alpha``/``--beta``) and acts in the real env by sampling; eval trains
+on the task reward ``r`` and is evaluated deterministically (tanh of the mean).
 """
 
 import os
@@ -86,7 +88,9 @@ def _masked_mean_std(x, count):
 
 class MBPOAgent:
     on_policy: ClassVar[bool] = False
-    LEARNERS: ClassVar[int] = 1
+    LEARNERS: ClassVar[int] = 2
+    EXPLORE: ClassVar[int] = 0
+    EVAL: ClassVar[int] = 1
 
     def __init__(
         self,
@@ -100,6 +104,8 @@ class MBPOAgent:
         env: Env,
         env_params: environment.EnvParams,
         model_env: ModelEnvironment,
+        alpha: float,
+        beta: float,
         loggers: list[ExperimentLogger],
         val_data=None,
     ):
@@ -113,6 +119,8 @@ class MBPOAgent:
         self.head = head
         self.cfg = sac_config
         self.model_env = model_env
+        self.alphas = jnp.array([alpha, 1.0])  # indexed by EXPLORE, EVAL
+        self.betas = jnp.array([beta, 0.0])
         self.loggers = loggers
         self.val_data = val_data
         self.act_low = tuple(map(float, jnp.broadcast_to(space.low, space.shape)))
@@ -162,16 +170,17 @@ class MBPOAgent:
             models, model_train_state, make_batched_rngs(rngs_key), sac, model_buffer
         )
 
-    def _policy(self, agent_state: MBPOState, deterministic: bool) -> PolicyState:
-        actor = jax.tree.map(lambda x: x[:, 0], agent_state.sac.actor)
+    def _policy(self, agent_state: MBPOState, learner: int) -> PolicyState:
+        actor = jax.tree.map(lambda x: x[:, learner], agent_state.sac.actor)
+        deterministic = learner == self.EVAL
         policy = SACPolicy(self.sac.actor(actor), deterministic)
         return (EnvActionPolicy(policy, self.act_low, self.act_high), None, None, None)
 
     def explore_policy(self, agent_state: MBPOState) -> PolicyState:
-        return self._policy(agent_state, deterministic=False)
+        return self._policy(agent_state, self.EXPLORE)
 
     def eval_policy(self, agent_state: MBPOState) -> PolicyState:
-        return self._policy(agent_state, deterministic=True)
+        return self._policy(agent_state, self.EVAL)
 
     def _make_train_sac(self, model_def, env_steps: int):
         cfg, sac, me = self.cfg, self.sac, self.model_env
@@ -181,7 +190,10 @@ class MBPOAgent:
         n_real = round(cfg.batch_size * cfg.real_ratio)
         n_model = cfg.batch_size - n_real
 
-        def per_learner(model, params, buffer, size, sac_state, mbuf, key):
+        def per_learner(model, params, buffer, size, sac_state, mbuf, alpha, beta, key):
+            def reward(r, u):
+                return alpha * r + beta * u
+
             def rollout(actor, obs, key):
                 """``rollout_length`` model steps from ``obs`` with ``actor``."""
                 k_z, key = jax.random.split(key)
@@ -197,19 +209,17 @@ class MBPOAgent:
                     state, alive = carry
                     k_a, k_s = jax.random.split(key)
                     a = sac.act(actor, state.obs, k_a)
-                    next_obs, next_state, r, term, _ = me.step_env(
+                    # params weigh the task reward 1 and the bonus 0: r is the
+                    # task reward, and the learner's weights apply below.
+                    next_obs, next_state, r, term, info = me.step_env(
                         k_s, state, self.to_env.forward(a), params
                     )
                     # Past a termination, store absorbing no-ops.
                     r = jnp.where(alive, r, 0.0)
+                    u = jnp.where(alive, info["uncertainty"], 0.0)
                     done = (term | ~alive).astype(jnp.float32)
-                    return (next_state, alive & ~term), (
-                        state.obs,
-                        a,
-                        r,
-                        next_obs,
-                        done,
-                    )
+                    tr = (state.obs, a, reward(r, u), next_obs, done)
+                    return (next_state, alive & ~term), (tr, (r, u))
 
                 keys = jax.random.split(key, cfg.rollout_length)
                 return jax.lax.scan(step, (state, jnp.bool_(True)), keys)[1]
@@ -230,7 +240,7 @@ class MBPOAgent:
                     tr = jax.tree.map(lambda x: x.reshape((M,) + x.shape[2:]), tr)
                 else:
                     tr = jax.vmap(one)(obs0, keys)  # (M, k, ...)
-                tr = jax.tree.map(lambda x: x.reshape((-1,) + x.shape[2:]), tr)
+                tr, (r, u) = jax.tree.map(lambda x: x.reshape((-1,) + x.shape[2:]), tr)
                 n = M * cfg.rollout_length
                 pos = (mbuf.ptr + jnp.arange(n)) % self.capacity
                 fields = [
@@ -240,14 +250,23 @@ class MBPOAgent:
                     *fields,
                     ptr=(mbuf.ptr + n) % self.capacity,
                     count=jnp.minimum(mbuf.count + n, self.capacity),
-                ), tr[2].mean()
+                ), {
+                    "train_reward": tr[2].mean(),
+                    "model_reward": r.mean(),
+                    "bonus": u.mean(),
+                }
 
             def real_batch(key):
-                idx = jax.random.randint(key, (n_real,), 0, size)
+                k_idx, k_z = jax.random.split(key)
+                idx = jax.random.randint(k_idx, (n_real,), 0, size)
+                obs, action = buffer.obs[idx], buffer.action[idx]
+                x = jax.vmap(model.single_input)(obs, action)
+                z = model.sample_index(k_z, me.samples)
+                u = model.batch_uncertainty(x, z, me.explore_bonus)
                 return (
-                    buffer.obs[idx],
-                    self.to_env.inverse(buffer.action[idx]),
-                    buffer.raw_reward[idx],
+                    obs,
+                    self.to_env.inverse(action),
+                    reward(buffer.raw_reward[idx], u),
                     buffer.info["final_observation"][idx],
                     buffer.terminated[idx].astype(jnp.float32),
                 )
@@ -265,14 +284,14 @@ class MBPOAgent:
             def chunk(carry, key):
                 sac_state, mbuf = carry
                 k_roll, k_grad = jax.random.split(key)
-                mbuf, model_reward = add_rollouts(sac_state.actor, mbuf, k_roll)
+                mbuf, rollout_metrics = add_rollouts(sac_state.actor, mbuf, k_roll)
                 sac_state, metrics = jax.lax.scan(
                     lambda s, k: grad_step(mbuf, s, k),
                     sac_state,
                     jax.random.split(k_grad, cfg.updates_per_step * freq),
                 )
                 metrics = jax.tree.map(jnp.mean, metrics)
-                return (sac_state, mbuf), {**metrics, "model_reward": model_reward}
+                return (sac_state, mbuf), {**metrics, **rollout_metrics}
 
             (sac_state, mbuf), metrics = jax.lax.scan(
                 chunk, (sac_state, mbuf), jax.random.split(key, n_chunks)
@@ -283,8 +302,17 @@ class MBPOAgent:
             model = nnx.merge(model_def, model_state)
             params = params.replace(model=model)
             keys = jax.random.split(key, self.LEARNERS)
-            return jax.vmap(per_learner, in_axes=(None, None, None, None, 0, 0, 0))(
-                model, params, buffer, size, sac_state, mbuf, keys
+            in_axes = (None, None, None, None, 0, 0, 0, 0, 0)
+            return jax.vmap(per_learner, in_axes=in_axes)(
+                model,
+                params,
+                buffer,
+                size,
+                sac_state,
+                mbuf,
+                self.alphas,
+                self.betas,
+                keys,
             )
 
         axes = me.default_params.seed_vmap_axes()
@@ -341,8 +369,9 @@ class MBPOAgent:
         jax.block_until_ready(metrics)
         log_time(self.loggers, "time/sac_train_s", t0, step)
         for b, logger in enumerate(self.loggers):
-            for k, v in metrics.items():
-                logger.log_scalar(f"sac/{k}", float(v[b, 0]), step)
+            for name, c in (("explore", self.EXPLORE), ("eval", self.EVAL)):
+                for k, v in metrics.items():
+                    logger.log_scalar(f"sac_{name}/{k}", float(v[b, c]), step)
         return agent_state._replace(sac=sac_state, model_buffer=model_buffer)
 
     def save(self, agent_state: MBPOState, seed_dir: str, b: int) -> None:
@@ -350,6 +379,7 @@ class MBPOAgent:
         base = os.path.join(os.path.abspath(seed_dir), "checkpoint")
         _, model_state = nnx.split(unstack_train_state(agent_state.models, b))
         checkpointer.save(os.path.join(base, "model"), model_state)
-        actor = jax.tree.map(lambda x: x[b, 0], agent_state.sac.actor)
-        checkpointer.save(os.path.join(base, "sac", "actor"), actor)
+        for name, c in (("explore", self.EXPLORE), ("eval", self.EVAL)):
+            actor = jax.tree.map(lambda x, c=c: x[b, c], agent_state.sac.actor)
+            checkpointer.save(os.path.join(base, f"sac_{name}", "actor"), actor)
         checkpointer.wait_until_finished()
