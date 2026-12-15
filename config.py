@@ -108,6 +108,12 @@ class SACConfig:
     updates_per_step: int = 20  # G, SAC gradient steps per real-env step
     real_ratio: float = 0.05  # share of each SAC batch from real data
     model_retain_steps: int = 1000  # model buffer: M * k * this transitions
+    # Shrink and perturb: every soft_reset_every real-env steps, the scoped
+    # learners' actor, critics and target critics move soft_reset of the way to
+    # a fresh init; temperature and optimizer states are kept. 0: off.
+    soft_reset: float = 0.0
+    soft_reset_every: int = 12_500
+    soft_reset_scope: Literal["explore", "both"] = "explore"
 
 
 @dataclass(frozen=True)
@@ -175,6 +181,8 @@ class Args:
                 raise ValueError(
                     "--sac.model-retain-steps must hold one --sac.rollout-freq batch"
                 )
+            if not 0 <= self.sac.soft_reset <= 1:
+                raise ValueError("--sac.soft-reset is a fraction in [0, 1]")
 
 
 def candidate_configs(m):
