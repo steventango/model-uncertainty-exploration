@@ -415,7 +415,7 @@ _EIG_D4RL_DATA = {
 _EIG_COMMON = (
     ("eval_every", 5000),
     ("eval_episodes", 10),
-    ("model_eval", True),
+    ("model_eval.enabled", True),
     ("clip_obs_to_data", True),
 )
 _EIG_D4RL_MODEL = (("model.epinet.learnable_hidden_dim", 128),)
@@ -435,7 +435,7 @@ def _eig_run(solver, env, reward, data, max_steps, extra=()):
         ("diag_every", diag),
         ("probe_every", max_steps // 4),
         ("probe_rounds", 3),
-        ("model_eval_every", diag),
+        ("model_eval.every", diag),
     )
     if solver == "mbpo":
         ov += _EIG_MBPO

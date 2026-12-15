@@ -26,7 +26,7 @@ from flax import nnx
 
 from agents.base import Config, Env, Experience, PolicyState
 from batching import seed_slice, vsplit
-from config import SACConfig
+from config import ModelEvalConfig, SACConfig
 from logger import ExperimentLogger, log_time, log_validation
 from model_env import ModelEnvironment, ModelEnvState, data_obs_bounds
 from models import make_batched_model, make_batched_rngs, make_batched_train_model
@@ -95,6 +95,7 @@ class MBPOAgent:
         val_data=None,
         n_offline: int = 0,
         env_name: str = "",
+        model_eval_cfg=None,
     ):
         if predict_reward_terminated:
             raise ValueError("--solver mbpo uses the oracle reward/termination")
@@ -113,6 +114,7 @@ class MBPOAgent:
         self.clip_obs_to_data = clip_obs_to_data
         self.val_data = val_data
         self.env_name = env_name
+        self.model_eval_cfg = model_eval_cfg or ModelEvalConfig()
         self._model_eval = None  # model_eval.ModelEvaluator, built on first use
         self.diag = None  # planning_diag.PlanningDiagnostics, set by main.py
         self._model_eval_last = -(10**9)
@@ -380,7 +382,7 @@ class MBPOAgent:
 
         if cfg.log_pose and experience.latest is not None:
             self._log_calibration(agent_state.models, experience.buffer, int(size), val_keys[0], step)
-        eval_due = cfg.model_eval and step - self._model_eval_last >= cfg.model_eval_every
+        eval_due = self.model_eval_cfg.enabled and step - self._model_eval_last >= self.model_eval_cfg.every
         t_eval = 0.0
         if eval_due:
             t0 = time.perf_counter()
@@ -595,9 +597,15 @@ class MBPOAgent:
         if self._model_eval is None:
             from model_eval import ModelEvaluator
 
-            n_seeds = len(self.loggers)
+            cfg = self.model_eval_cfg
             self._model_eval = ModelEvaluator(
-                self.env, self.env_name, nnx.split(models)[0], self.cfg, n_seeds
+                self.env,
+                self.env_name,
+                nnx.split(models)[0],
+                len(self.loggers),
+                n_heldout=cfg.heldout,
+                n_samples=cfg.samples,
+                sigma=cfg.sigma,
             )
         return self._model_eval
 
@@ -605,7 +613,7 @@ class MBPOAgent:
         """Model-rollout start states (uniform over the SAC rows of the buffer, as
         the rollouts draw them) with each learner's stochastic policy action; the
         model's prediction is scored against the true engine step."""
-        n = self.cfg.model_eval_rollouts
+        n = self.model_eval_cfg.rollouts
         k_idx, k_act = jax.random.split(key)
         idx = jax.random.randint(k_idx, (n,), lo, size)
         obs = buffer.obs[:, idx]  # (B, n, d)

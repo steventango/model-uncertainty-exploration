@@ -86,7 +86,13 @@ class ModelBasedAgent:
         clip_obs_to_data: bool = False,
         val_data: ValData | None = None,
         debug: tuple[Env, str, str] | None = None,  # base_env, env name, seed-0 dir
+        env_name: str = "",
+        model_eval_cfg=None,
     ):
+        self.env_name = env_name
+        self.model_eval_cfg = model_eval_cfg
+        self._model_eval = None  # model_eval.ModelEvaluator, built on first use
+        self._model_eval_last = -(10**12)
         self.model_name = model_name
         self.model_config = model_config
         self.model_dims = model_dims
@@ -168,6 +174,27 @@ class ModelBasedAgent:
         val_keys, plot_seed, unc_seed, ts_seed, train_seed, rnd_key = vsplit(key, 6)
         step = experience.step
 
+        mcfg = self.model_eval_cfg
+        eval_due = (
+            mcfg is not None
+            and mcfg.enabled
+            and step - self._model_eval_last >= mcfg.every
+        )
+        if eval_due:
+            self._model_eval_last = step
+            if experience.latest is not None:  # newest real data, before training
+                n = experience.latest.obs.shape[1] * experience.latest.obs.shape[2]
+                sl = slice(experience.size - n, experience.size)
+                b = experience.buffer
+                self._get_model_eval(agent_state.models).online(
+                    self.loggers,
+                    nnx.split(agent_state.models)[1],
+                    b.obs[:, sl],
+                    b.action[:, sl],
+                    b.info["final_observation"][:, sl],
+                    val_keys[0],
+                    step,
+                )
         t0 = time.perf_counter()
         history = self._train_model(
             agent_state.models,
@@ -180,6 +207,10 @@ class ModelBasedAgent:
         log_time(self.loggers, "time/model_train_s", t0, step)
         for b, logger in enumerate(self.loggers):
             logger.log_loss_history(seed_slice(history, b), experience.rollout)
+        if eval_due:
+            self._get_model_eval(agent_state.models).heldout_sets(
+                self.loggers, nnx.split(agent_state.models)[1], val_keys[0], step
+            )
 
         if self.val_data is not None:
             t0 = time.perf_counter()
@@ -332,6 +363,22 @@ class ModelBasedAgent:
             explore=select_config_train_state(trained, self.EXPLORE),
             eval=select_config_train_state(trained, self.EVAL),
         )
+
+    def _get_model_eval(self, models):
+        if self._model_eval is None:
+            from model_eval import ModelEvaluator
+
+            cfg = self.model_eval_cfg
+            self._model_eval = ModelEvaluator(
+                self.env,
+                self.env_name,
+                nnx.split(models)[0],
+                len(self.loggers),
+                n_heldout=cfg.heldout,
+                n_samples=cfg.samples,
+                sigma=cfg.sigma,
+            )
+        return self._model_eval
 
     def save(self, agent_state: ModelBasedState, seed_dir: str, b: int) -> None:
         save_checkpoint(

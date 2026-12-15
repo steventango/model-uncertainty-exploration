@@ -426,8 +426,8 @@ def main(args: Args):
             ) or args.offline_dataset.endswith(".hdf5")
             load = load_d4rl_transitions if is_d4rl else load_minari_transitions
             excl = (
-                {"exclude_heldout": args.sac.model_eval_heldout}
-                if is_d4rl and args.solver == "mbpo" and args.sac.model_eval
+                {"exclude_heldout": args.model_eval.heldout}
+                if is_d4rl and args.model_eval.enabled
                 else {}
             )
             offline, data_obs_space, data_act_space, behaviour_return = load(
@@ -513,7 +513,7 @@ def main(args: Args):
         args_flat = {
             k: v
             for k, v in dataclasses.asdict(args).items()
-            if k not in ("ppo", "model", "rnd", "sac")
+            if k not in ("ppo", "model", "rnd", "sac", "model_eval")
         }
         args_flat["model"] = args.model.name
         args_flat["seed"] = int(seeds[b])
@@ -553,6 +553,7 @@ def main(args: Args):
             val_data=val_data,
             n_offline=0 if offline is None else offline.obs.shape[0],
             env_name=args.env,
+            model_eval_cfg=args.model_eval,
         )
     elif args.model_free:
         agent = ModelFreeAgent(rollout_config, env, env_params, loggers, args.solver)
@@ -594,6 +595,8 @@ def main(args: Args):
             clip_obs_to_data=args.clip_obs_to_data,
             val_data=val_data,
             debug=(base_env, args.env, seed_dirs[0]) if debug else None,
+            env_name=args.env,
+            model_eval_cfg=args.model_eval,
         )
 
     if (args.diag_every or args.probe_every) and hasattr(agent, "diag"):

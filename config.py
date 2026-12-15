@@ -95,6 +95,21 @@ class PPOConfig:
 
 
 @dataclass(frozen=True)
+class ModelEvalConfig:
+    """Cross-run model evaluation (model_eval.py): accuracy, marginal/joint NLL and
+    EIG-error ranking on held-out D4RL rows (excluded from any jumpstart data), the
+    uniform-coverage set, model-rollout states re-simulated in the true engine
+    (MBPO), and the newest online transitions; every ``every`` env steps."""
+
+    enabled: bool = False
+    every: int = 1000
+    heldout: int = 2000  # rows per held-out set
+    rollouts: int = 1000  # rollout states per learner (MBPO)
+    samples: int = 100  # epistemic indices M
+    sigma: float = 0.1  # observation-noise std, in units of the fixed scale
+
+
+@dataclass(frozen=True)
 class SACConfig:
     """SAC on MBPO-style branched model rollouts (--solver mbpo).
 
@@ -172,16 +187,6 @@ class SACConfig:
     # Value-gated bonus: beta * w(s) with w = clip((Q_eval(s, pi_eval(s)) - q_lo) /
     # (q_hi - q_lo), 0, 1), q_lo / q_hi the eval critic's gate_lo_pct / 95th percentiles
     # over buffer states: information gain only where the task value is high.
-    # Cross-run model evaluation (model_eval.py): accuracy, marginal/joint NLL and
-    # EIG-error ranking on held-out D4RL HalfCheetah transitions (excluded from any
-    # jumpstart data), model-rollout states re-simulated in the true engine, and the
-    # newest online transitions; every model_eval_every env steps.
-    model_eval: bool = False
-    model_eval_every: int = 1000
-    model_eval_heldout: int = 2000  # rows per D4RL dataset
-    model_eval_rollouts: int = 1000  # rollout states per learner
-    model_eval_samples: int = 100  # epistemic indices M
-    model_eval_sigma: float = 0.1  # observation-noise std, in units of the fixed scale
     eig_value_gate: bool = False
     gate_lo_pct: float = 50.0
     # Reward-scaled bonus: the explore learner's beta is multiplied by max(0, mean task
@@ -261,6 +266,7 @@ class Args:
     label: str = ""
     ppo: PPOConfig = field(default_factory=PPOConfig)
     sac: SACConfig = field(default_factory=SACConfig)
+    model_eval: ModelEvalConfig = field(default_factory=ModelEvalConfig)
     rnd: RNDConfig = field(default_factory=RNDConfig)
     model: ModelConfig = field(default_factory=ENNConfig)
 
