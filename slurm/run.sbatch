@@ -23,6 +23,8 @@ if [[ ! -d "$project_root/.venv" ]]; then
     echo "Missing .venv in $project_root; run cluv sync first."
     exit 1
 fi
+# Datasets cluv sync copies to $SCRATCH/data (datasets_path in pyproject.toml).
+export D4RL_DATA_DIR="${D4RL_DATA_DIR:-${SCRATCH:?SCRATCH not set}/data/d4rl_raw}"
 
 # Uniform-coverage datasets for --model-eval and --offline-dataset coverage:<env>.
 export MODEL_EVAL_COVERAGE_DIR="${MODEL_EVAL_COVERAGE_DIR:-${SCRATCH:?SCRATCH not set}/data/coverage}"
@@ -39,8 +41,6 @@ uv sync --frozen --directory "$workdir"
 ln -s "$(readlink -f "$project_root/runs")" "$workdir/runs"
 
 export XLA_FLAGS="--xla_gpu_deterministic_ops=true --xla_cpu_multi_thread_eigen=false"
-# Raw D4RL hdf5 files for --offline-dataset d4rl:<name> (offline_data.d4rl_dataset_path).
-export D4RL_DATA_DIR="${D4RL_DATA_DIR:-/scratch/${USER}/data/d4rl_raw}"
 
 
 
