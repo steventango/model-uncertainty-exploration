@@ -1,11 +1,20 @@
-from typing import Literal
+from collections.abc import Callable
+from typing import Any, Literal, NamedTuple
 
 import jax
 import jax.numpy as jnp
 from flax import nnx
 
+Head = Literal["deterministic", "gaussian", "categorical"]
+UncertaintyKind = Literal["std", "eig"]
 
-def head_out_features(head: str, obs_dim: int, predict_reward_terminated: bool) -> int:
+
+class ModelSpec(NamedTuple):
+    make_batched_model: Callable[..., Any]
+    make_batched_train_model: Callable[..., Any]
+
+
+def head_out_features(head: Head, obs_dim: int, predict_reward_terminated: bool) -> int:
     """Network output width for a dynamics output head.
 
     deterministic: delta_obs (+ reward, terminated logits).
@@ -111,7 +120,7 @@ class WorldModel(nnx.Module):
         self,
         x: jax.Array,
         z: jax.Array,
-        kind: Literal["std", "eig"] = "std",
+        kind: UncertaintyKind = "std",
         reduce_output: bool = True,
     ) -> jax.Array:
         """Epistemic uncertainty at a single x given S epistemic indices z."""
@@ -126,7 +135,7 @@ class WorldModel(nnx.Module):
         self,
         x: jax.Array,
         z: jax.Array,
-        explore_bonus: Literal["std", "eig"] = "std",
+        explore_bonus: UncertaintyKind = "std",
         reduce_output: bool = True,
     ) -> jax.Array:
         """x (N, in_features) → (N,) or (N, out_features)."""
@@ -209,29 +218,6 @@ class WorldModel(nnx.Module):
 
     def denormalize_reward(self, reward_norm):
         return reward_norm * self.reward_std + self.reward_mean
-
-
-# --- Registry and dispatching factories ---
-
-_REGISTRY: dict[str, dict] = {}
-
-
-def register_model(name: str):
-    """Decorator to register a model's build/train factories under a string key."""
-
-    def decorator(factories: dict):
-        _REGISTRY[name] = factories
-        return factories
-
-    return decorator
-
-
-def make_batched_model(model_type: str, *args, **kwargs):
-    return _REGISTRY[model_type]["make_batched_model"](*args, **kwargs)
-
-
-def make_batched_train_model(model_type: str, *args, **kwargs):
-    return _REGISTRY[model_type]["make_batched_train_model"](*args, **kwargs)
 
 
 def make_batched_rngs(keys):

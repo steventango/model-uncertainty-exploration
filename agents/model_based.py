@@ -24,7 +24,7 @@ from model_env import (
     ResetSource,
     reset_weights,
 )
-from models import make_batched_model, make_batched_rngs, make_batched_train_model
+from models import Head, make_batched_model, make_batched_rngs, make_batched_train_model
 from models.base import WorldModel
 from ppo import (
     make_batched_train,
@@ -66,9 +66,11 @@ class ModelBasedAgent:
         *,
         model_name: str,
         model_config: Config,
-        model_dims: tuple[int, int, int, int],  # in_features, obs, out_features, act
+        model_dims: tuple[
+            int, int, int, int | None
+        ],  # in_features, obs, out_features, act
         predict_reward_terminated: bool,
-        head: str,
+        head: Head,
         ppo_config: Config,
         env: Env,
         env_params: environment.EnvParams,

@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import jax.scipy.linalg
 from flax import nnx
 
-from models.base import WorldModel, register_model
+from models.base import ModelSpec, WorldModel
 from models.features import Features, RBFFeatures, RFFFeatures
 
 
@@ -189,9 +189,7 @@ def _make_batched_train_model(update_steps, minibatch_size):
     return nnx.jit(nnx.vmap(core, in_axes=(0, None, 0, None, 0), out_axes=0))
 
 
-register_model("blr")(
-    {
-        "make_batched_model": _make_batched_model,
-        "make_batched_train_model": _make_batched_train_model,
-    }
+SPEC = ModelSpec(
+    make_batched_model=_make_batched_model,
+    make_batched_train_model=_make_batched_train_model,
 )

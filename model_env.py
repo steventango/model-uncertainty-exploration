@@ -1,4 +1,4 @@
-from typing import Any, Literal
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -6,10 +6,9 @@ from flax import struct
 from gymnax.environments import environment, spaces
 
 from batching import seed_slice
+from config import ExploreBonus, PredictionMode, ResetSource
 from models import WorldModel
 from rnd import RND
-
-ResetSource = Literal["env", "buffer", "init"]
 
 
 def reset_weights(
@@ -99,8 +98,8 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         env: environment.Environment,
         env_params: environment.EnvParams,
         samples: int = 10,
-        prediction_mode: Literal["mean", "sample"] = "mean",
-        explore_bonus: Literal["std", "eig", "rnd"] = "std",
+        prediction_mode: PredictionMode = "mean",
+        explore_bonus: ExploreBonus = "std",
         oracle_reward_terminated: bool = True,
         reset_source: ResetSource = "env",
         max_steps_in_episode: int | None = None,

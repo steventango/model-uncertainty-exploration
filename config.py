@@ -5,6 +5,12 @@ from typing import Annotated, ClassVar, Literal
 
 import tyro
 
+from models.base import Head
+
+PredictionMode = Literal["mean", "sample"]
+ExploreBonus = Literal["std", "eig", "rnd"]
+ResetSource = Literal["env", "buffer", "init"]
+
 
 @dataclass(frozen=True)
 class EpinetConfig:
@@ -29,7 +35,7 @@ class ENNConfig:
     label_smoothing: float = 0.01
     update_steps: int | tuple[int, ...] = 10000
     use_layer_norm: bool = False
-    head: Literal["deterministic", "gaussian", "categorical"] = "deterministic"
+    head: Head = "deterministic"
     prior_scale: float = 1.0
     min_scale: float = 1e-3
     beta_nll: float = 0.5
@@ -107,10 +113,10 @@ class Args:
     beta: float = 1.0
     solver: Literal["ppo"] = "ppo"
     model_free: bool = False
-    model_env_mode: Literal["mean", "sample"] = "sample"
-    explore_bonus: Literal["std", "eig", "rnd"] = "eig"
+    model_env_mode: PredictionMode = "sample"
+    explore_bonus: ExploreBonus = "eig"
     predict_reward_terminated: bool = False
-    reset_source: Literal["env", "buffer", "init"] = "env"
+    reset_source: ResetSource = "env"
     rollout_length: int | None = None
     steps_per_rollout: int | None = None
     eval_every: int | None = None

@@ -7,7 +7,13 @@ import optax
 from flax import nnx
 from jax.scipy.stats import norm
 
-from models.base import WorldModel, head_out_features, register_model
+from models.base import (
+    Head,
+    ModelSpec,
+    UncertaintyKind,
+    WorldModel,
+    head_out_features,
+)
 from networks import ENN, effective_fan_in_init
 
 
@@ -30,7 +36,7 @@ class ENNModel(WorldModel):
         act_dim: int | None = None,
         eps: float = 1e-8,
         predict_reward_terminated: bool = True,
-        head: Literal["deterministic", "gaussian"] = "deterministic",
+        head: Head = "deterministic",
         bootstrap: Literal["none", "bernoulli", "gaussian"] = "none",
         bootstrap_noise: float = 1.0,
         l2: float = 0.0,
@@ -147,7 +153,13 @@ class ENNModel(WorldModel):
             return
         super().update_stats(dataset, pointer)
 
-    def uncertainty(self, x, z, kind="std", reduce_output=True):
+    def uncertainty(
+        self,
+        x,
+        z,
+        kind: UncertaintyKind = "std",
+        reduce_output: bool = True,
+    ):
         """Epistemic-only uncertainty at a single x over S indices z.
 
         Aleatoric noise is excluded: it is the spread *within* each index's
@@ -340,7 +352,7 @@ def _make_batched_model(
     act_dim,
     keys,
     predict_reward_terminated: bool = True,
-    head: Literal["deterministic", "gaussian"] = "deterministic",
+    head: Head = "deterministic",
 ):
     # Active inputs per example: a one-hot block (Discrete obs / action) has 1 active
     # entry, a dense block has all of its entries active.
@@ -431,9 +443,7 @@ def _make_batched_train_model(update_steps, minibatch_size):
     return train_fn
 
 
-register_model("enn")(
-    {
-        "make_batched_model": _make_batched_model,
-        "make_batched_train_model": _make_batched_train_model,
-    }
+SPEC = ModelSpec(
+    make_batched_model=_make_batched_model,
+    make_batched_train_model=_make_batched_train_model,
 )
