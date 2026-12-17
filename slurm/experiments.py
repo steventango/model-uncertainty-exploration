@@ -394,6 +394,20 @@ classic_plan_every_cheap_model_long_variants = Experiment(
 )
 
 # test experiment for launcher equivalence
+classic_opax = Experiment(
+    name="classic_opax",
+    configs=sweep(
+        env=CLASSIC_ENVS,
+        label="opax_h20",
+        agent="opax",
+        opax__horizon=20,
+    ),
+    description=(
+        "OPAX baseline (iCEM MPC, optimistic active exploration), horizon 20; "
+        "alpha/beta/mode/bonus do not apply to OPAX"
+    ),
+)
+
 small_experiment = Experiment(
     name="small_experiment",
     configs=(
@@ -448,6 +462,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         classic_plan_every_cheap_ppo_ent,
         classic_plan_every_cheap_model_long,
         classic_plan_every_cheap_model_long_variants,
+        classic_opax,
         small_experiment,
     )
 }
