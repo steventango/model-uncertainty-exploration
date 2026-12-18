@@ -682,6 +682,31 @@ eigsuff_pendulum_sacgap = dataclasses.replace(
     ),
     description="Pendulum 40k, MBPO on true dynamics: SAC target entropy -3 / real data only / both / dyna",
 )
+# MBPO's SAC on real data only still trails standalone SAC (-257 vs -148): match
+# its update ratio (standalone: 1 gradient step per env step; MBPO: 20).
+_SAC_UTD_ARMS = {
+    "realutd1": (("sac.real_ratio", 1.0), ("sac.updates_per_step", 1)),
+    "realutd1ent3": (
+        ("sac.real_ratio", 1.0),
+        ("sac.updates_per_step", 1),
+        ("sac.target_entropy", -3.0),
+    ),
+    "realutd5": (("sac.real_ratio", 1.0), ("sac.updates_per_step", 5)),
+}
+eigsuff_pendulum_sacutd = dataclasses.replace(
+    _pendulum_long,
+    name="eigsuff_pendulum_sacutd",
+    configs=tuple(
+        dataclasses.replace(
+            _eig_run(
+                "mbpo", "Pendulum-v1", "R", None, _PENDULUM_LONG_STEPS, extra=extra
+            ),
+            label=f"mbpo_R_{name}",
+        )
+        for name, extra in _SAC_UTD_ARMS.items()
+    ),
+    description="Pendulum 40k, MBPO SAC on real data only: 1 / 5 updates per step",
+)
 # Walker2d (scratch, 100k): is MBPO's gap to SAC (968) the model or the planner?
 # The D4RL engine steps on one CPU core, so one seed per task; "real" never uses
 # model rollouts, so it needs no oracle.
@@ -776,5 +801,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_pendulum_oracle,
         eigsuff_pendulum_sacgap,
         eigsuff_walker_planner,
+        eigsuff_pendulum_sacutd,
     )
 }
