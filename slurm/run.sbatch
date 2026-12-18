@@ -47,6 +47,39 @@ export MODEL_EVAL_COVERAGE_DIR="${MODEL_EVAL_COVERAGE_DIR:-$SCRATCH/data/coverag
 
 cd "$workdir"
 VENV="$workdir/.venv/bin/python"
-eval "$("$VENV" -m slurm.prepare_task "$EXPERIMENT" "$task_id")"
-echo "experiment=${EXPERIMENT} task=${task_id} commit=${GIT_COMMIT}: ${MAIN_ARGS}"
-exec "$VENV" ${MAIN_ARGS}
+
+run_task() {
+    eval "$("$VENV" -m slurm.prepare_task "$EXPERIMENT" "$1")"
+    echo "experiment=${EXPERIMENT} task=$1 commit=${GIT_COMMIT}: ${MAIN_ARGS}"
+    exec "$VENV" ${MAIN_ARGS}
+}
+
+# `cluv submit --pack` gives an array element several tasks to run side by side on its GPU.
+read -r -a tasks <<< "$("$VENV" -m slurm.prepare_task --tasks "$task_id")"
+if (( ${#tasks[@]} == 1 )); then
+    run_task "${tasks[0]}"
+fi
+
+# Each task gets an equal share of the GPU memory, and MPS (where available) lets their kernels
+# run at the same time instead of taking turns.
+XLA_PYTHON_CLIENT_MEM_FRACTION="$(awk "BEGIN { print 0.9 / ${CLUV_TASKS_PER_JOB} }")"
+export XLA_PYTHON_CLIENT_MEM_FRACTION
+if command -v nvidia-cuda-mps-control > /dev/null; then
+    export CUDA_MPS_PIPE_DIRECTORY="$SLURM_TMPDIR/mps-pipe" CUDA_MPS_LOG_DIRECTORY="$SLURM_TMPDIR/mps-log"
+    mkdir -p "$CUDA_MPS_PIPE_DIRECTORY" "$CUDA_MPS_LOG_DIRECTORY"
+    nvidia-cuda-mps-control -d && trap 'echo quit | nvidia-cuda-mps-control' EXIT
+fi
+echo "Running tasks ${tasks[*]} on one GPU (XLA memory fraction ${XLA_PYTHON_CLIENT_MEM_FRACTION})"
+pids=()
+for task in "${tasks[@]}"; do
+    (run_task "$task") > >(sed -u "s/^/[task $task] /") 2>&1 &
+    pids+=("$!")
+done
+failed=0
+for i in "${!pids[@]}"; do
+    if ! wait "${pids[$i]}"; then
+        echo "task ${tasks[$i]} failed"
+        failed=1
+    fi
+done
+exit "$failed"

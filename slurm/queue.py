@@ -4,9 +4,13 @@ import re
 import shlex
 import subprocess
 
-# One array task per line, as `[<cluster>: ]<job name>,<array job id>_<task id>`.
+# One array task per line, as `[<cluster>: ]<job name>,<array job id>_<task id>,<comment>`.
 # clush adds the cluster prefix; cluv also echoes its own command line, which never matches.
-_SQUEUE_TASK = re.compile(r"^(?:[\w.-]+: )?(?P<name>[^,\s]+),\d+_(?P<task>\d+)$")
+# A job from `cluv submit --pack` runs a bundle of tasks per array index (its first task); its
+# comment says which.
+_SQUEUE_TASK = re.compile(
+    r"^(?:[\w.-]+: )?(?P<name>[^,\s]+),\d+_(?P<task>\d+),(?P<comment>.*)$"
+)
 
 
 class QueueCheckFailed(RuntimeError):
@@ -24,7 +28,7 @@ def active_task_ids(job_names: set[str]) -> set[int]:
             "-n",
             ",".join(sorted(job_names)),
             "-o",
-            "%j,%i",
+            "%j,%i,%k",
         ]
     )
     # A login shell: killarney only puts squeue on PATH there.
@@ -37,11 +41,18 @@ def active_task_ids(job_names: set[str]) -> set[int]:
     if "Not currently connected" in result.stdout:
         raise QueueCheckFailed(result.stdout.strip())
 
+    from cluv.cli.submit_utils.spread import TASKS_COMMENT_RE, packed_tasks
+
     active: set[int] = set()
     for line in result.stdout.splitlines():
         match = _SQUEUE_TASK.match(line.strip())
-        if match and match["name"] in job_names:
-            active.add(int(match["task"]))
+        if not match or match["name"] not in job_names:
+            continue
+        task = int(match["task"])
+        if packed := TASKS_COMMENT_RE.search(match["comment"]):
+            active.update(packed_tasks(packed["tasks"], int(packed["per_job"]), task))
+        else:
+            active.add(task)
     return active
 
 

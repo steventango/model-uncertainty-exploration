@@ -98,7 +98,7 @@ def test_submit_command(submit):
         f"--time={exp.time_limit}",
         f"--vram={exp.vram_gb}GB",
         "--cpus-per-task=1",
-        "--spread",
+        "--pack",
         "--parsable",
         "--no-fetch-results",
     ):
@@ -138,18 +138,21 @@ def _fake_run(stdout: str, calls: list):
     return run
 
 
-# `cluv sh squeue ... -o %j,%i` output from fir, plus a line from another job and one without
-# the cluster prefix, which cluv sh prints for the cluster it runs on.
+# `cluv sh squeue ... -o %j,%i,%k` output from fir, plus a line from another job, one without
+# the cluster prefix, which cluv sh prints for the cluster it runs on, and one from a job of
+# `cluv submit --pack`: its bundles of 2 tasks are [11, 12], [20, 21] and [30, 31], each array
+# index being its bundle's first task, so index 20 runs tasks 20 and 21.
 CLUV_SH_STDOUT = """\
 [16:09:41] $ uvx --from=clustershell clush -S --hostfile                sh.py:76
            /tmp/tmpfgh6_c2w.txt squeue --me -r -h -n
            cluv-small_experiment-ln_off,cluv-small_experiment-ln_on -o
-           %j,%i
-fir: cluv-small_experiment-ln_on,10625009_2
-fir: cluv-small_experiment-ln_on,10625009_3
-fir: cluv-small_experiment-ln_off,10625010_0
-vulcan: cluv-other_exp,555_7
-cluv-small_experiment-ln_off,10625010_1
+           %j,%i,%k
+fir: cluv-small_experiment-ln_on,10625009_2,cluv estimated start: 2026-12-17T10:00:00Z
+fir: cluv-small_experiment-ln_on,10625009_3,(null)
+fir: cluv-small_experiment-ln_off,10625010_0,(null)
+vulcan: cluv-other_exp,555_7,(null)
+cluv-small_experiment-ln_off,10625010_1,(null)
+rocky: cluv-small_experiment-ln_on,42_20,cluv tasks: 11-12,20-21,30-31 per job: 2; cluv estimated start: 2026-12-17T10:00:00Z
 """
 JOB_NAMES = {"cluv-small_experiment-ln_off", "cluv-small_experiment-ln_on"}
 
@@ -157,7 +160,7 @@ JOB_NAMES = {"cluv-small_experiment-ln_off", "cluv-small_experiment-ln_on"}
 def test_active_task_ids_reads_every_cluster(monkeypatch):
     calls: list = []
     monkeypatch.setattr(queue.subprocess, "run", _fake_run(CLUV_SH_STDOUT, calls))
-    assert queue.active_task_ids(JOB_NAMES) == {0, 1, 2, 3}
+    assert queue.active_task_ids(JOB_NAMES) == {0, 1, 2, 3, 20, 21}
     assert calls[0][:2] == ["cluv", "sh"]
 
 
@@ -331,11 +334,16 @@ def fake_cluster(tmp_path):
     _executable(
         project / ".venv" / "bin" / "python",
         "#!/bin/bash\n"
-        'if [[ "$1" == "-m" ]]; then\n'
+        'if [[ "$1 $3" == "-m --tasks" ]]; then\n'
+        '  echo "${FAKE_BUNDLE:-$4}"\n'
+        'elif [[ "$1" == "-m" ]]; then\n'
         "  echo \"MAIN_ARGS='main.py --exp $3 --task $4'\"\n"
         "else\n"
         '  { echo "args=$*"; echo "pwd=$PWD"; echo "version=$(cat VERSION)";\n'
         '    echo "runs=$(readlink runs)"; } > "$RESULT_FILE"\n'
+        '  echo "$* mem=$XLA_PYTHON_CLIENT_MEM_FRACTION" >> "$RESULT_FILE.all"\n'
+        '  echo "hello from ${@: -1}"\n'
+        '  [[ "${@: -1}" != "${FAIL_TASK:-}" ]]\n'
         "fi\n",
     )
     _executable(bin_dir / "uv", '#!/bin/bash\necho "uv $*" >> "$UV_LOG"\n')
@@ -391,6 +399,36 @@ def test_run_sbatch_runs_task_from_clone_at_commit(fake_cluster):
     assert result["version"] == "old"  # GIT_COMMIT, not the checkout's HEAD
     assert Path(result["runs"]).resolve() == fake_cluster["scratch_runs"].resolve()
     assert "sync --frozen" in fake_cluster["uv_log"].read_text()
+
+
+@pytest.mark.parametrize("fail_task", ["", "8"], ids=["ok", "one-fails"])
+def test_run_sbatch_runs_a_packed_bundle_side_by_side(fake_cluster, fail_task):
+    env = {
+        **fake_cluster["env"],
+        "CLUV_TASKS_PER_JOB": "4",
+        "FAKE_BUNDLE": "7 8 9",
+        "FAIL_TASK": fail_task,
+    }
+    proc = _run_sbatch(env, "classic_grid")
+
+    assert proc.returncode == (1 if fail_task else 0), proc.stderr + proc.stdout
+    ran = sorted(Path(f"{fake_cluster['result']}.all").read_text().splitlines())
+    # Each of the bundle's tasks gets its share of the GPU memory (0.9 / CLUV_TASKS_PER_JOB).
+    assert ran == [
+        f"main.py --exp classic_grid --task {t} mem=0.225" for t in (7, 8, 9)
+    ]
+    assert "[task 9] hello from 9" in proc.stdout, "each task's output is labelled"
+    assert ("task 8 failed" in proc.stdout) == bool(fail_task)
+
+
+def test_packed_bundle_is_read_from_cluv_env(monkeypatch):
+    from slurm import prepare_task
+
+    monkeypatch.delenv("CLUV_TASKS_PER_JOB", raising=False)
+    assert prepare_task.bundle(7) == [7]
+    monkeypatch.setenv("CLUV_ARRAY_TASKS", "0-2,7,9")
+    monkeypatch.setenv("CLUV_TASKS_PER_JOB", "2")
+    assert prepare_task.bundle(2) == [2, 7]
 
 
 @pytest.mark.parametrize("var", ["SLURM_ARRAY_TASK_ID", "SLURM_TMPDIR", "GIT_COMMIT"])

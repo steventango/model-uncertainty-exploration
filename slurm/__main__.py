@@ -4,8 +4,9 @@ Usage (from repo root):
   python -m slurm list
   python -m slurm submit EXPERIMENT [--dry-run] [--include-active] [--cluster CLUSTER]
 
-Accounts and GPUs come from [tool.cluv] in pyproject.toml. Each label's array is split across
-clusters and GPU types by free GPUs (`cluv submit --spread`, from the steventango/cluv fork).
+Accounts and GPUs come from [tool.cluv] in pyproject.toml. `cluv submit --pack` (steventango/cluv
+fork) runs as many tasks on each GPU as fit its VRAM (vram_gb per task) and its share of the node's
+CPUs and memory, and splits each label's tasks across clusters and GPU types by free GPUs.
 """
 
 import argparse
@@ -40,7 +41,7 @@ def _submission_command(
         f"--cpus-per-task={-(-exp.memory_gb // MEM_PER_CPU_GB)}",
         f"--array={array_spec(to_submit)}",
         f"--vram={exp.vram_gb}GB",
-        "--spread",
+        "--pack",
         "--parsable",
         "--no-fetch-results",
         "--",
@@ -114,7 +115,7 @@ def _cmd_submit(args: argparse.Namespace, experiments: dict[str, Experiment]) ->
                 file=sys.stderr,
             )
             return 1
-        # --spread --parsable prints one "<cluster>:<job_id>:<array tasks>" line per job.
+        # --pack --parsable prints one "<cluster>:<job_id>:<array tasks>" line per job.
         for line in result.stdout.split():
             cluster, job_id, tasks = line.split(":", 2)
             label_note = f", label={label!r}" if label else ""
