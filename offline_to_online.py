@@ -43,7 +43,7 @@ import tyro
 from flax import nnx
 
 import inac
-from config import SACConfig
+from config import ENNConfig, SACConfig
 from environments.d4rl_remote import make_d4rl_env
 from logger import ExperimentLogger
 from offline_data import load_d4rl_transitions
@@ -82,6 +82,16 @@ class Args:
     """Offline updates per jitted call (progress/log granularity)."""
     log_dir: str = "runs/offline_to_online"
     label: str = ""
+    train_env: Literal["real", "true_model", "learned_model"] = "real"
+    """--algo sac from scratch: where SAC gathers its experience (sac_model_env.py);
+    evaluation is always in the real env."""
+    model_dataset: str = "coverage"
+    """learned_model: the data the frozen model is trained on ("coverage": the
+    env's uniform-coverage file in $MODEL_EVAL_COVERAGE_DIR), or a .hdf5 path."""
+    model_rounds: int = 160
+    """learned_model: training rounds of the model's update steps (MBPO's 40k
+    Pendulum run trains 160)."""
+    model: ENNConfig = dataclasses.field(default_factory=ENNConfig)
 
 
 class Temperature(nnx.Module):
@@ -376,8 +386,30 @@ def main(args: Args):
         "terminated": jnp.zeros((S, args.online_steps), bool),
         "next_obs": jnp.zeros((S, args.online_steps, obs_dim)),
     }
+    if args.train_env == "real":
+
+        def train_reset(keys):
+            return jax.vmap(env.reset)(keys)
+
+        def train_step(keys, state, action):
+            return jax.vmap(env.step, (0, 0, 0, None))(keys, state, action, params)
+
+    else:
+        if args.algo != "sac" or args.dataset is not None:
+            raise ValueError("--train-env needs --algo sac from scratch")
+        import sac_model_env
+
+        key, k = jax.random.split(key)
+        train_env, train_params = sac_model_env.build(args, S, k)
+
+        def train_reset(keys):
+            return jax.vmap(train_env.reset)(keys, train_params)
+
+        def train_step(keys, state, action):
+            return jax.vmap(train_env.step)(keys, state, action, train_params)
+
     key, k = jax.random.split(key)
-    obs, env_state = jax.vmap(env.reset)(jax.random.split(k, S))
+    obs, env_state = train_reset(jax.random.split(k, S))
     ep_ret = jnp.zeros(S)
     random_steps = args.random_steps if (args.dataset is None) else 0
 
@@ -393,9 +425,9 @@ def main(args: Args):
                 else:
                     action = jax.random.uniform(k_a, (S, act_dim), minval=-1, maxval=1)
                 action = jnp.clip(action, -1.0, 1.0)  # what the env executes
-                obs2, env_state, r, term, trunc, info = jax.vmap(
-                    env.step, (0, 0, 0, None)
-                )(jax.random.split(k_e, S), env_state, action, params)
+                obs2, env_state, r, term, trunc, info = train_step(
+                    jax.random.split(k_e, S), env_state, action
+                )
                 row = {
                     "obs": obs,
                     "action": action,

@@ -693,6 +693,53 @@ eigsuff_pendulum_fixed = dataclasses.replace(
     ),
     description="Pendulum 40k after the SAC action-scaling fix: MBPO grid + true dynamics",
 )
+# Standalone SAC (offline_to_online.py) gathering all its experience inside a
+# model (sac_model_env.py), evaluated in the real env: true dynamics vs a frozen
+# ENN trained on the env's coverage data (as many model rounds as MBPO trains).
+def _sac_in_model(env, steps, train_env, rounds, extra=()):
+    return dataclasses.replace(
+        _eig_o2o("sac", env, None),
+        label=f"sac_{train_env}",
+        overrides=(
+            ("env", env),
+            ("algo", "sac"),
+            ("online_steps", steps),
+            # as the real-env SAC baselines: eigsuff_pendulum_long, eigsuff_o2o
+            ("random_steps", 1000 if steps <= 40_000 else 5000),
+            ("eval_every", 1000 if steps <= 40_000 else 5000),
+            ("train_env", train_env),
+            ("model_rounds", rounds),
+            *extra,
+        ),
+    )
+
+
+eigsuff_pendulum_sac_in_model = dataclasses.replace(
+    _pendulum_long,
+    name="eigsuff_pendulum_sac_in_model",
+    configs=tuple(
+        _sac_in_model("Pendulum-v1", _PENDULUM_LONG_STEPS, te, 160)
+        for te in ("true_model", "learned_model")
+    ),
+    description="Pendulum 40k: standalone SAC trained inside the true / a learned (coverage) model",
+)
+eigsuff_walker_sac_in_model = Experiment(
+    name="eigsuff_walker_sac_in_model",
+    num_seeds=1,
+    seed_shards=5,
+    time_limit="3:00:00",
+    memory_gb=32,
+    vram_gb=8,
+    configs=tuple(
+        _sac_in_model(
+            "D4RL-Walker2d", 100_000, te, 400,
+            (("model.epinet.learnable_hidden_dim", 128),),
+        )
+        for te in ("true_model", "learned_model")
+    ),
+    description="Walker2d 100k: standalone SAC trained inside the true / a learned (coverage) model",
+)
+
 # MBPO's SAC on real data only still trails standalone SAC (-257 vs -148): match
 # its update ratio (standalone: 1 gradient step per env step; MBPO: 20).
 _SAC_UTD_ARMS = {
@@ -814,5 +861,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_walker_planner,
         eigsuff_pendulum_sacutd,
         eigsuff_pendulum_fixed,
+        eigsuff_pendulum_sac_in_model,
+        eigsuff_walker_sac_in_model,
     )
 }
