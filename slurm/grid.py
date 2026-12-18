@@ -47,10 +47,19 @@ class Experiment:
     time_limit: str = "3:00:00"
     memory_gb: int = 32
     vram_gb: int = 10
+    # Split each config's seeds over this many tasks: shard s of a config runs
+    # seeds base_seed + s * num_seeds onward; a config's shards are consecutive tasks.
+    seed_shards: int = 1
 
     @property
     def num_tasks(self) -> int:
-        return len(self.configs)
+        return len(self.configs) * self.seed_shards
+
+    def config(self, task_id: int) -> RunConfig:
+        return self.configs[task_id // self.seed_shards]
+
+    def first_seed(self, task_id: int) -> int:
+        return self.base_seed + (task_id % self.seed_shards) * self.num_seeds
 
     def task_dir_name(self, task_id: int) -> str:
         return f"task_{task_id:04d}"
@@ -59,14 +68,14 @@ class Experiment:
         return REPO_ROOT / "runs" / self.name / self.task_dir_name(task_id)
 
     def task_config(self, task_id: int) -> dict[str, str | int | float | bool | dict]:
-        cfg = self.configs[task_id]
+        cfg = self.config(task_id)
         base = asdict(cfg)
         # Flatten overrides from list-of-pairs to a readable dict in the JSON output.
         base["overrides"] = {k: v for k, v in cfg.overrides}
         return {
             "experiment": self.name,
             "task_id": task_id,
-            "base_seed": self.base_seed,
+            "base_seed": self.first_seed(task_id),
             "num_seeds": self.num_seeds,
             **base,
         }
@@ -87,6 +96,8 @@ class Experiment:
         envs = {cfg.env for cfg in self.configs}
         per_env = len(self.configs) // len(envs) if envs else 0
         shape = f"{len(envs)} envs x {per_env} configs"
+        if self.seed_shards > 1:
+            shape += f" x {self.seed_shards} seed shards"
         if self.description:
             return (
                 f"{self.num_tasks} tasks = {shape} ({self.description}; "
@@ -191,13 +202,13 @@ def _override_tokens(key: str, value: str | float | bool | tuple) -> list[str]:
 
 
 def _main_argv(exp: Experiment, task_id: int) -> list[str]:
-    cfg = exp.configs[task_id]
+    cfg = exp.config(task_id)
 
     if cfg.script != "main.py":
         argv = [
             cfg.script,
             "--seed",
-            str(exp.base_seed),
+            str(exp.first_seed(task_id)),
             "--num-seeds",
             str(exp.num_seeds),
             "--log-dir",
@@ -212,7 +223,7 @@ def _main_argv(exp: Experiment, task_id: int) -> list[str]:
         "--env",
         cfg.env,
         "--seed",
-        str(exp.base_seed),
+        str(exp.first_seed(task_id)),
         "--num-seeds",
         str(exp.num_seeds),
         "--alpha",

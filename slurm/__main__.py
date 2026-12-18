@@ -50,7 +50,7 @@ def _submission_command(
 def _tasks_by_label(exp: Experiment, task_ids: list[int]) -> dict[str, list[int]]:
     groups: dict[str, list[int]] = defaultdict(list)
     for task_id in task_ids:
-        groups[exp.configs[task_id].label].append(task_id)
+        groups[exp.config(task_id).label].append(task_id)
     return dict(groups)
 
 
