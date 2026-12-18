@@ -77,7 +77,7 @@ class ModelTrainEnv:
         return self.base_params.replace(
             env_params=self.env_params,
             model=nnx.merge(self.model_def, p["model"]),
-            alpha=1.0,
+            alpha=p.get("alpha", 1.0),
             beta=p.get("beta", self.beta),  # per seed: MBPO-style dual learners
             obs_low=p.get("obs_low"),
             obs_high=p.get("obs_high"),

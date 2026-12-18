@@ -102,6 +102,9 @@ class Args:
     beta: float = 0.0
     """learned_online: SAC's model reward is r + beta * EIG (the model's
     epistemic information gain), as MBPO's --beta."""
+    alpha: float = 1.0
+    """*_online --dual: the explore learner's task-reward weight (0: EIG only,
+    as MBPO's --alpha 0 --beta 1); the evaluated learner always uses r."""
     dual: bool = False
     """*_online: MBPO's two learners. The explore learner (reward r + beta * EIG)
     acts in the real env; an eval learner (reward r) trains on its own model
@@ -227,9 +230,11 @@ def _run_dyna(args, env, params, model_env, learner, model_params, states,
 
     real, MB = buffer(R), min(args.model_buffer, R * K)
     # learners: [explore] or, with --dual, [explore (r + beta EIG), eval (r)]
-    learners = [{"states": states, "mbuf": buffer(MB), "beta": args.beta}]
+    if args.alpha != 1.0 and eval_states is None:
+        raise ValueError("--alpha != 1 needs --dual (the evaluated learner must see r)")
+    learners = [{"states": states, "mbuf": buffer(MB), "beta": args.beta, "alpha": args.alpha}]
     if eval_states is not None:
-        learners.append({"states": eval_states, "mbuf": buffer(MB), "beta": 0.0})
+        learners.append({"states": eval_states, "mbuf": buffer(MB), "beta": 0.0, "alpha": 1.0})
 
     @functools.partial(jax.jit, static_argnums=(5, 6))
     def collect(states, real, obs, est, key, n, learn, count):
@@ -299,7 +304,7 @@ def _run_dyna(args, env, params, model_env, learner, model_params, states,
                 lg.log_scalar("train/real_episode_return", float(vals.mean()), count)
         mparams = model_params if learner is None else learner.retrain(real, count)
         for ln in learners:
-            mp = {**mparams, "beta": jnp.full(S, ln["beta"])}
+            mp = {**mparams, "beta": jnp.full(S, ln["beta"]), "alpha": jnp.full(S, ln["alpha"])}
             if "mobs" not in ln:
                 key, k = jax.random.split(key)
                 ln["mobs"], ln["mest"] = jax.vmap(model_env.reset)(jax.random.split(k, S), mp)
