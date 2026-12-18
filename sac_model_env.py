@@ -13,6 +13,8 @@
 * ``learned_online`` (Dyna-style): SAC acts in the real env and its transitions
   train the model only (``OnlineModel.retrain`` each block, one round of the
   model's update steps, as MBPO); SAC itself trains only inside the model.
+  ``--beta`` adds beta * EIG of the model to the reward SAC trains on.
+* ``true_online``: the same loop on the exact true dynamics (no model learning).
 
 The learned models use the oracle reward/termination of the predicted
 transition; all reset to the real env's initial-state distribution.
@@ -52,7 +54,7 @@ def _base_env(env_name):
     return base, params
 
 
-def _dataset_path(name, env_name):
+def dataset_path(name, env_name):
     if name == "coverage" or name.startswith("coverage:"):
         cov_dir = os.environ.get(
             "MODEL_EVAL_COVERAGE_DIR", os.path.expanduser("~/data/coverage")
@@ -65,8 +67,9 @@ class ModelTrainEnv:
     """GymnaxEnv's interface (actions in [-1, 1], rescaled to the env's bounds)
     over a ModelEnvironment; ``p``: one seed's {"model": nnx.State, bounds}."""
 
-    def __init__(self, me: ModelEnvironment, env_params, model_def, low, high):
+    def __init__(self, me: ModelEnvironment, env_params, model_def, low, high, beta=0.0):
         self.me, self.env_params, self.model_def = me, env_params, model_def
+        self.beta = beta
         self.low, self.high = low, high
         self.base_params = me.default_params  # eagerly: it reads max_steps concretely
 
@@ -75,7 +78,7 @@ class ModelTrainEnv:
             env_params=self.env_params,
             model=nnx.merge(self.model_def, p["model"]),
             alpha=1.0,
-            beta=0.0,
+            beta=self.beta,
             obs_low=p.get("obs_low"),
             obs_high=p.get("obs_high"),
         )
@@ -128,7 +131,9 @@ class OnlineModel:
 def build(args, num_seeds, key):
     """(ModelTrainEnv, per-seed params pytree with leading axis num_seeds,
     OnlineModel for learned_online else None)."""
-    true = args.train_env == "true_model"
+    true = args.train_env in ("true_model", "true_online")
+    if args.beta and args.train_env != "learned_online":
+        raise ValueError("--beta (EIG bonus) needs --train-env learned_online")
     base, env_params = _base_env(args.env)
     space = base.action_space(env_params)
     obs_dim = base.observation_space(env_params).shape[0]
@@ -146,7 +151,7 @@ def build(args, num_seeds, key):
     data = None
     online = args.train_env == "learned_online"
     if not true and not online:
-        path = _dataset_path(args.model_dataset, args.env)
+        path = dataset_path(args.model_dataset, args.env)
         data, *_ = load_d4rl_transitions(path)
         print(f"model data {path}: N={data.obs.shape[0]}", flush=True)
     n = args.online_steps if online else 1 if data is None else int(data.obs.shape[0])
@@ -196,4 +201,5 @@ def build(args, num_seeds, key):
         )
         rngs = make_batched_rngs(jax.random.split(k_rngs, num_seeds))
         learner = OnlineModel(models, train_state, train, rngs, low, high)
-    return ModelTrainEnv(me, env_params, model_def, low, high), p, learner
+    env = ModelTrainEnv(me, env_params, model_def, low, high, beta=args.beta)
+    return env, p, learner

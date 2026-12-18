@@ -83,7 +83,9 @@ class Args:
     """Offline updates per jitted call (progress/log granularity)."""
     log_dir: str = "runs/offline_to_online"
     label: str = ""
-    train_env: Literal["real", "true_model", "learned_model", "learned_online"] = "real"
+    train_env: Literal[
+        "real", "true_model", "learned_model", "learned_online", "true_online"
+    ] = "real"
     """--algo sac from scratch: where SAC gathers its experience (sac_model_env.py);
     evaluation is always in the real env."""
     model_dataset: str = "coverage"
@@ -97,6 +99,9 @@ class Args:
     """learned_online: SAC env steps (and updates) in the model per real step
     (MBPO's 20 updates per real step)."""
     model_buffer: int = 1_000_000
+    beta: float = 0.0
+    """learned_online: SAC's model reward is r + beta * EIG (the model's
+    epistemic information gain), as MBPO's --beta."""
     """learned_online: SAC's replay buffer of model transitions (FIFO)."""
 
 
@@ -195,8 +200,8 @@ def sample(offline, n_off, online, count, key, batch_size):
     )
 
 
-def _run_dyna(args, env, params, model_env, learner, states, update_one, act_fn,
-              refresh_stats, log_eval, loggers, key):
+def _run_dyna(args, env, params, model_env, learner, model_params, states,
+              update_one, act_fn, refresh_stats, log_eval, loggers, key):
     """--train-env learned_online: blocks of stats_every real steps. Each block SAC
     acts in the real env (transitions train the model only), the model retrains
     on all real data, then SAC takes model_steps_per_real env steps and updates
@@ -283,7 +288,7 @@ def _run_dyna(args, env, params, model_env, learner, states, update_one, act_fn,
             vals = fin[:, i][~np.isnan(fin[:, i])]
             if vals.size:
                 lg.log_scalar("train/real_episode_return", float(vals.mean()), count)
-        mparams = learner.retrain(real, count)
+        mparams = model_params if learner is None else learner.retrain(real, count)
         if mobs is None:
             key, k = jax.random.split(key)
             mobs, mest = jax.vmap(model_env.reset)(jax.random.split(k, S), mparams)
@@ -341,7 +346,14 @@ def main(args: Args):
     seeds = np.arange(args.seed, args.seed + S)
 
     if args.dataset is not None:
-        data, _, _, behaviour_return = load_d4rl_transitions(args.dataset)
+        import sac_model_env  # "coverage": the env's uniform-coverage file
+
+        path = sac_model_env.dataset_path(args.dataset, args.env)
+        data, _, _, behaviour_return = load_d4rl_transitions(path)
+        space = env.action_space(params)
+        lo, hi = jnp.asarray(space.low), jnp.asarray(space.high)
+        # the agents act in [-1, 1] (the env rescales); coverage files store env units
+        data = data._replace(action=2.0 * (data.action - lo) / (hi - lo) - 1.0)
         offline = {
             "obs": data.obs,
             "action": data.action,
@@ -468,7 +480,11 @@ def main(args: Args):
 
     # ---- offline pretraining (InAC on the dataset alone) ----
     empty_online = jax.tree.map(lambda x: x[:1], offline)
-    if args.algo in ("inac", "sac_from_inac"):
+    offline_sac = args.algo == "sac" and args.dataset is not None and args.online_steps == 0
+    if offline_sac:  # SAC on the dataset alone: obs stats of the data first
+        mean, std = offline["obs"].mean(0), offline["obs"].std(0) + 1e-6
+        states = jax.vmap(lambda st: sac.set_obs_stats(st, mean, std))(states)
+    if args.algo in ("inac", "sac_from_inac") or offline_sac:
 
         @jax.jit
         def offline_chunk(states, key):
@@ -492,6 +508,11 @@ def main(args: Args):
 
     key, k = jax.random.split(key)
     log_eval(states, 0, k)
+    if args.online_steps == 0:
+        for lg in loggers:
+            lg.close()
+        open(os.path.join(run_dir, "COMPLETE"), "w").close()
+        return
 
     # ---- online fine-tuning ----
     online = {
@@ -600,8 +621,8 @@ def main(args: Args):
         def refresh_stats(states, online_obs, count):
             return states
 
-    if learner is not None:
-        _run_dyna(args, env, params, train_env, learner, states, update_one,
+    if args.train_env.endswith("_online"):
+        _run_dyna(args, env, params, train_env, learner, train_params, states, update_one,
                   act_fn, refresh_stats, log_eval, loggers, key)
         for lg in loggers:
             lg.close()

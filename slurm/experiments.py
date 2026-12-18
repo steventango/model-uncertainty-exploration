@@ -853,6 +853,87 @@ eigsuff_walker_planner = Experiment(
     description="Walker2d 100k, MBPO R: true dynamics / +entropy -3 / real data only / dyna",
 )
 
+# Model or planner? Every arm 20k real steps, eval every 1k (2026-12-18 matrix).
+# SAC = offline_to_online.py, MBPO = main.py --solver mbpo. "1it": one
+# iteration on the env's offline coverage data, 0 real steps (step-0 eval),
+# 200k SAC updates (MBPO's jumpstart: 10k virtual steps x 20).
+_MATRIX_STEPS = 20_000
+_MATRIX_MODEL = {
+    "Pendulum-v1": (),
+    "D4RL-Walker2d": (("model.epinet.learnable_hidden_dim", 128),),
+}
+
+
+def _with(overrides, **kv):
+    """overrides with these keys replaced (or added)."""
+    out = [(k, v) for k, v in overrides if k not in kv]
+    return tuple(out) + tuple(kv.items())
+
+
+def _matrix_sac(env, label, **kv):
+    ov = (("env", env), ("algo", "sac"), ("eval_every", 1000), ("random_steps", 1000),
+          ("online_steps", _MATRIX_STEPS))
+    model = _MATRIX_MODEL[env] if kv.get("train_env", "real") != "real" else ()
+    return RunConfig(
+        env=env, alpha=0.0, beta=0.0, mode="-", model="-",
+        script="offline_to_online.py", label=label,
+        overrides=_with(ov, **kv) + model,
+    )
+
+
+def _matrix_sac_arms(env):
+    return (
+        _matrix_sac(env, "sac_real"),
+        _matrix_sac(env, "sac_trueonline", train_env="true_online", random_steps=0),
+        _matrix_sac(env, "sac_learnedonline", train_env="learned_online"),
+        _matrix_sac(env, "sac_learnedonlineEIG", train_env="learned_online", beta=1.0),
+        _matrix_sac(env, "sac_1itdata", dataset="coverage", online_steps=0,
+                    offline_updates=200_000, offline_chunk=50_000),
+        _matrix_sac(env, "sac_1itmodel", train_env="learned_model",
+                    online_steps=200_000, model_rounds=160),
+    )
+
+
+def _matrix_mbpo(env, reward, data, label, steps=_MATRIX_STEPS, **kv):
+    cfg = _eig_run("mbpo", env, reward, data, steps)
+    if steps < _MATRIX_STEPS:  # 1 iteration: only the step-0 eval matters
+        kv = {"diag_every": 1000, "probe_every": 0, "model_eval.every": 1000, **kv}
+    ov = _with(cfg.overrides, eval_every=1000, **kv)
+    return dataclasses.replace(cfg, label=label, overrides=ov)
+
+
+def _matrix_mbpo_arms(env):
+    arms = (
+        _matrix_mbpo(env, "R", None, "mbpo_R_scratch"),
+        _matrix_mbpo(env, "REIG", None, "mbpo_REIG_scratch"),
+        _matrix_mbpo(env, "R", f"coverage:{env}", "mbpo_R_1itmodel", steps=1000),
+        _matrix_mbpo(env, "R", f"coverage:{env}", "mbpo_R_1itdata", steps=1000,
+                     **{"sac.real_ratio": 1.0}),
+    )
+    if env == "Pendulum-v1":  # Walker's obs-rebuilt oracle is inexact (true_sim)
+        arms += (_matrix_mbpo(env, "R", None, "mbpo_R_true", oracle_dynamics=True),)
+    return arms
+
+
+eigsuff_matrix_pendulum = Experiment(
+    name="eigsuff_matrix_pendulum",
+    configs=_matrix_sac_arms("Pendulum-v1") + _matrix_mbpo_arms("Pendulum-v1"),
+    num_seeds=10,
+    seed_shards=3,
+    time_limit="3:00:00",
+    memory_gb=32,
+    vram_gb=8,
+    description="Model vs planner matrix, Pendulum 20k: SAC/MBPO x real/true/learned(+EIG)/1-iteration",
+)
+eigsuff_matrix_walker = dataclasses.replace(
+    eigsuff_matrix_pendulum,
+    name="eigsuff_matrix_walker",
+    configs=_matrix_sac_arms("D4RL-Walker2d") + _matrix_mbpo_arms("D4RL-Walker2d"),
+    num_seeds=5,
+    seed_shards=2,
+    description="Model vs planner matrix, Walker2d 20k: SAC/MBPO x real/true/learned(+EIG)/1-iteration",
+)
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -929,5 +1010,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_sac_in_true_sim,
         eigsuff_pendulum_sac_dyna,
         eigsuff_walker_sac_dyna,
+        eigsuff_matrix_pendulum,
+        eigsuff_matrix_walker,
     )
 }
