@@ -199,16 +199,10 @@ class GymnaxEnv:
         return self.env.reset(key, params or self.default_params)
 
     def step(self, key, state, action, params):
-        k_step, k_reset = jax.random.split(key)
+        # gymnax's own step resets on termination or truncation (step_env alone
+        # never truncates, so Pendulum ran past 200 steps without a reset).
         a = self.low + (action + 1.0) * 0.5 * (self.high - self.low)
-        obs, nxt, r, done, _ = self.env.step_env(k_step, state, a, params)
-        trunc = nxt.time >= params.max_steps_in_episode
-        term = done & ~trunc
-        obs_r, state_r = self.env.reset_env(k_reset, params)
-        pick = lambda x, y: jnp.where(done, x, y)
-        out_obs = pick(obs_r, obs)
-        out_state = jax.tree.map(pick, state_r, nxt)
-        return out_obs, out_state, r, term, trunc, {"final_observation": obs}
+        return self.env.step(key, state, a, params)
 
 
 def main(args: Args):
