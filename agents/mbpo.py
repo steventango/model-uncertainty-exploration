@@ -125,7 +125,10 @@ class MBPOAgent:
         single = seed_slice(env_params, 0)
         act_dim = env.action_space(single).shape[0]
         self.obs_dim, self.act_dim = obs_dim, act_dim
-        self.sac = SAC(sac_config, obs_dim, act_dim)
+        space = env.action_space(single)
+        # SAC acts in the env's units: its tanh output alone only spans [-1, 1],
+        # half of Pendulum's torque range.
+        self.sac = SAC(sac_config, obs_dim, act_dim, space.low, space.high)
         self.capacity = (
             sac_config.rollouts_per_step
             * sac_config.rollout_length
@@ -211,7 +214,7 @@ class MBPOAgent:
                 critic_e = nnx.merge(sac.critic_def, anchor_critic)
 
                 def q_eval(o):
-                    return jnp.minimum(*critic_e(o, jnp.tanh(actor_e.dist(o)[1])))
+                    return jnp.minimum(*critic_e(o, actor_e.mean_action(o)))
 
                 qs = q_eval(buffer.obs[jax.random.randint(jax.random.fold_in(key, 7), (10_000,), lo, size)])
                 q_lo, q_hi = jnp.percentile(qs, jnp.array([cfg.gate_lo_pct, 95.0]))
@@ -318,7 +321,7 @@ class MBPOAgent:
                     mb = jax.tree.map(lambda a, b: jnp.concatenate([a, b]), mb, rb)
                 bc = None
                 if cfg.explore_anchor:  # explore actor -> eval learner's mean action
-                    a_anc = jnp.tanh(sac.actor(anchor_actor).dist(mb[0])[1])
+                    a_anc = sac.actor(anchor_actor).mean_action(mb[0])
                     bc = (mb[0], jax.lax.stop_gradient(a_anc), anchor_w)
                 if cfg.bc_alpha:  # behaviour-cloning anchor on real (dataset) actions
                     k_u, k_bc = jax.random.split(k_u)

@@ -10,6 +10,7 @@ from typing import NamedTuple
 import distrax
 import jax
 import jax.numpy as jnp
+import numpy as np
 import optax
 from flax import nnx
 
@@ -31,12 +32,34 @@ def _mlp(in_dim, hidden, out_dim, num_layers, rngs, out_scale=1.0):
 
 
 class SACActor(nnx.Module):
-    """Tanh-squashed diagonal Gaussian; normalizes obs with stored data stats."""
+    """Tanh-squashed diagonal Gaussian; normalizes obs with stored data stats.
 
-    def __init__(self, obs_dim, act_dim, hidden_dim, num_layers, *, rngs):
+    ``action_low``/``action_high``: the tanh output is mapped affinely onto these
+    bounds, so actions are in the env's units (None: [-1, 1], for callers that
+    rescale at the env themselves)."""
+
+    def __init__(
+        self, obs_dim, act_dim, hidden_dim, num_layers, *, rngs,
+        action_low=None, action_high=None,
+    ):
         self.layers, self.out = _mlp(obs_dim, hidden_dim, 2 * act_dim, num_layers, rngs)
         self.obs_mean = nnx.Variable(jnp.zeros(obs_dim))
         self.obs_std = nnx.Variable(jnp.ones(obs_dim))
+        def bound(x, default):  # scalar or per-dim bounds -> act_dim floats
+            x = default if x is None else x
+            return tuple(map(float, np.broadcast_to(np.asarray(x), (act_dim,))))
+
+        low, high = bound(action_low, -1.0), bound(action_high, 1.0)
+        # Static (graphdef) tuples: not state, never trained.
+        self.scale = tuple((h - lo) / 2 for lo, h in zip(low, high))
+        self.shift = tuple((h + lo) / 2 for lo, h in zip(low, high))
+
+    def _squash(self):
+        tanh = distrax.Tanh()
+        if all(s == 1.0 for s in self.scale) and all(c == 0.0 for c in self.shift):
+            return tanh
+        affine = distrax.ScalarAffine(jnp.asarray(self.shift), jnp.asarray(self.scale))
+        return distrax.Chain([affine, tanh])
 
     def dist(self, obs):
         x = (obs - self.obs_mean[...]) / self.obs_std[...]
@@ -45,7 +68,11 @@ class SACActor(nnx.Module):
         mu, log_std = jnp.split(self.out(x), 2, axis=-1)
         log_std = jnp.clip(log_std, LOG_STD_MIN, LOG_STD_MAX)
         base = distrax.MultivariateNormalDiag(mu, jnp.exp(log_std))
-        return distrax.Transformed(base, distrax.Block(distrax.Tanh(), 1)), mu
+        return distrax.Transformed(base, distrax.Block(self._squash(), 1)), mu
+
+    def mean_action(self, obs):
+        """The deterministic action, squash(mean), in the actor's action units."""
+        return self._squash().forward(self.dist(obs)[1])
 
 
 class SACCritic(nnx.Module):
@@ -101,7 +128,7 @@ class InACAux(NamedTuple):
 class SACPolicy(nnx.Module):
     """Rollout/eval adapter: ``(pi, value)`` like ``ActorCritic``.
 
-    ``deterministic`` acts with tanh(mean), as SAC is usually evaluated.
+    ``deterministic`` acts with squash(mean), as SAC is usually evaluated.
     """
 
     def __init__(self, actor: SACActor, deterministic: bool):
@@ -111,7 +138,9 @@ class SACPolicy(nnx.Module):
     def __call__(self, obs):
         pi, mu = self.actor.dist(obs)
         if self.deterministic:
-            pi = distrax.Independent(distrax.Deterministic(jnp.tanh(mu)), 1)
+            pi = distrax.Independent(
+                distrax.Deterministic(self.actor._squash().forward(mu)), 1
+            )
         return pi, jnp.zeros(obs.shape[:-1])
 
 
@@ -128,12 +157,15 @@ class SACState(NamedTuple):
 class SAC:
     """Graph definitions, optimizers and pure update functions."""
 
-    def __init__(self, cfg, obs_dim, act_dim):
+    def __init__(self, cfg, obs_dim, act_dim, action_low=None, action_high=None):
         self.cfg = cfg
         self.act_dim = act_dim
         rngs = nnx.Rngs(0)
         self.actor_def, _ = nnx.split(
-            SACActor(obs_dim, act_dim, cfg.hidden_dim, cfg.num_layers, rngs=rngs)
+            SACActor(
+                obs_dim, act_dim, cfg.hidden_dim, cfg.num_layers, rngs=rngs,
+                action_low=action_low, action_high=action_high,
+            )
         )
         self.critic_def, _ = nnx.split(
             SACCritic(obs_dim, act_dim, cfg.hidden_dim, cfg.num_layers, rngs=rngs)
@@ -329,9 +361,9 @@ class SAC:
             a, logp = pi.sample_and_log_prob(seed=k_pi)
             q = jnp.minimum(*critic_mod(obs, a))
             loss = (alpha * logp - q).mean()
-            if bc is not None:  # TD3+BC: mean|Q| / bc_alpha * ||tanh(mu(s)) - a_data||^2
+            if bc is not None:  # TD3+BC: mean|Q| / bc_alpha * ||squash(mu(s)) - a_data||^2
                 bc_obs, bc_act, *bc_w = bc  # optional third entry: weight in place of 1/bc_alpha
-                mu = jnp.tanh(actor.dist(bc_obs)[1])
+                mu = actor.mean_action(bc_obs)
                 w = jax.lax.stop_gradient(jnp.abs(q).mean()) * (bc_w[0] if bc_w else 1 / cfg.bc_alpha)
                 loss = loss + w * ((mu - bc_act) ** 2).sum(-1).mean()
             return loss, logp

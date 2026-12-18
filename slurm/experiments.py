@@ -682,6 +682,17 @@ eigsuff_pendulum_sacgap = dataclasses.replace(
     ),
     description="Pendulum 40k, MBPO on true dynamics: SAC target entropy -3 / real data only / both / dyna",
 )
+# Rerun after the SAC action-scaling fix (MBPO's SAC acted in [-1, 1], half of
+# Pendulum's torque range): MBPO x {R, R+EIG, EIG} + coverage, and on true dynamics.
+eigsuff_pendulum_fixed = dataclasses.replace(
+    _pendulum_long,
+    name="eigsuff_pendulum_fixed",
+    configs=(
+        *_eig_grid("mbpo", ("Pendulum-v1",), lambda e: _PENDULUM_LONG_STEPS, d4rl=False),
+        eigsuff_pendulum_oracle.configs[0],
+    ),
+    description="Pendulum 40k after the SAC action-scaling fix: MBPO grid + true dynamics",
+)
 # MBPO's SAC on real data only still trails standalone SAC (-257 vs -148): match
 # its update ratio (standalone: 1 gradient step per env step; MBPO: 20).
 _SAC_UTD_ARMS = {
@@ -802,5 +813,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_pendulum_sacgap,
         eigsuff_walker_planner,
         eigsuff_pendulum_sacutd,
+        eigsuff_pendulum_fixed,
     )
 }
