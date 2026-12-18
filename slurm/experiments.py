@@ -590,16 +590,16 @@ eigsuff_sac_classic = Experiment(
 )
 
 # Pendulum column of eigsuff_plots/grid.png at twice the length (40k real steps) and
-# 30 seeds (3 shards of 10, each under the 3 h tier): MBPO and model-based PPO x
-# {R, R+EIG, EIG} + coverage, and SAC from scratch (episodes reset since 51027ff).
+# 30 seeds (3 shards of 10, each under the 3 h tier). Local probe (4090, 10 seeds):
+# MBPO 17 min per shard, ~5.6 GB; SAC 23 s; PPO 20-23 s per 200-step loop (200 loops),
+# 2.3-3.2 GB, and saturating the GPU (loop time ~ seeds), so PPO shards get a GPU each.
 _PENDULUM_LONG_STEPS = 2 * EIG_CLASSIC_STEPS["Pendulum-v1"]
-eigsuff_pendulum_long = Experiment(
+_pendulum_long = Experiment(
     name="eigsuff_pendulum_long",
     configs=(
         *_eig_grid(
             "mbpo", ("Pendulum-v1",), lambda e: _PENDULUM_LONG_STEPS, d4rl=False
         ),
-        *_eig_grid("ppo", ("Pendulum-v1",), lambda e: _PENDULUM_LONG_STEPS, d4rl=False),
         dataclasses.replace(
             _eig_o2o("sac", "Pendulum-v1", None),
             label="sac_R_scratch",
@@ -616,8 +616,18 @@ eigsuff_pendulum_long = Experiment(
     seed_shards=3,
     time_limit="3:00:00",
     memory_gb=32,
-    vram_gb=10,
-    description="EIG sufficiency, Pendulum 40k steps: {MBPO, MB-PPO} x {R,R+EIG,EIG} + coverage, SAC",
+    vram_gb=8,
+    description="EIG sufficiency, Pendulum 40k steps: MBPO x {R,R+EIG,EIG} + coverage, SAC",
+)
+eigsuff_pendulum_long = _pendulum_long
+eigsuff_pendulum_long_ppo = dataclasses.replace(
+    _pendulum_long,
+    name="eigsuff_pendulum_long_ppo",
+    configs=_eig_grid(
+        "ppo", ("Pendulum-v1",), lambda e: _PENDULUM_LONG_STEPS, d4rl=False
+    ),
+    pack=False,
+    description="EIG sufficiency, Pendulum 40k steps: MB-PPO x {R,R+EIG,EIG} + coverage",
 )
 
 # test experiment for launcher equivalence
@@ -684,5 +694,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_classic_mbpo_nd,
         eigsuff_sac_classic,
         eigsuff_pendulum_long,
+        eigsuff_pendulum_long_ppo,
     )
 }

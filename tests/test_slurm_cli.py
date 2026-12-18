@@ -235,7 +235,7 @@ def test_every_task_builds_main_argv(name):
     exp = EXPERIMENTS[name]
     for task_id in range(exp.num_tasks):
         argv = grid._main_argv(exp, task_id)
-        assert argv[0] == exp.configs[task_id].script
+        assert argv[0] == exp.config(task_id).script
         assert argv[argv.index("--log-dir") + 1] == str(exp.log_dir(task_id))
 
 
@@ -468,3 +468,11 @@ def test_seed_shards_split_each_config_over_consecutive_tasks():
     assert argv[argv.index("--seed") + 1] == "10"
     assert argv[argv.index("--num-seeds") + 1] == "10"
     assert exp.task_config(4)["base_seed"] == 10
+
+
+def test_unpacked_experiment_spreads_instead_of_packing():
+    exp = EXPERIMENTS["eigsuff_pendulum_long_ppo"]
+    from slurm import __main__ as cli
+
+    args = cli._submission_command(exp, exp.configs[0].label, [0, 1, 2])
+    assert "--spread" in args and "--pack" not in args

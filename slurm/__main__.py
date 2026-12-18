@@ -41,7 +41,7 @@ def _submission_command(
         f"--cpus-per-task={-(-exp.memory_gb // MEM_PER_CPU_GB)}",
         f"--array={array_spec(to_submit)}",
         f"--vram={exp.vram_gb}GB",
-        "--pack",
+        "--pack" if exp.pack else "--spread",
         "--parsable",
         "--no-fetch-results",
         "--",

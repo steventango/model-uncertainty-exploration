@@ -50,6 +50,9 @@ class Experiment:
     # Split each config's seeds over this many tasks: shard s of a config runs
     # seeds base_seed + s * num_seeds onward; a config's shards are consecutive tasks.
     seed_shards: int = 1
+    # Let `cluv submit --pack` run several of a job's tasks on one GPU; otherwise --spread (one per
+    # GPU). Packing only pays when a task leaves its GPU idle: saturating tasks just slow down.
+    pack: bool = True
 
     @property
     def num_tasks(self) -> int:
