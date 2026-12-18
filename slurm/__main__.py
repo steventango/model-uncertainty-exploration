@@ -4,7 +4,8 @@ Usage (from repo root):
   python -m slurm list
   python -m slurm submit EXPERIMENT [--dry-run] [--include-active] [--cluster CLUSTER]
 
-Accounts and GPUs come from [tool.cluv] in pyproject.toml.
+Accounts and GPUs come from [tool.cluv] in pyproject.toml. Each label's array is split across
+clusters and GPU types by free GPUs (`cluv submit --spread`, from the steventango/cluv fork).
 """
 
 import argparse
@@ -39,6 +40,7 @@ def _submission_command(
         f"--cpus-per-task={-(-exp.memory_gb // MEM_PER_CPU_GB)}",
         f"--array={array_spec(to_submit)}",
         f"--vram={exp.vram_gb}GB",
+        "--spread",
         "--parsable",
         "--no-fetch-results",
         "--",
@@ -112,17 +114,17 @@ def _cmd_submit(args: argparse.Namespace, experiments: dict[str, Experiment]) ->
                 file=sys.stderr,
             )
             return 1
-        # --parsable prints "<cluster>:<job_id>" for `first`, just "<job_id>" otherwise.
-        cluster, _, job_id = result.stdout.strip().rpartition(":")
-        cluster = cluster or args.cluster
-        label_note = f", label={label!r}" if label else ""
-        print(
-            f"Submitted {name} array job {job_id} "
-            f"({len(task_ids)} tasks on {cluster}, {exp.time_limit} "
-            f"{exp.memory_gb} GB and {exp.vram_gb} GB of VRAM each{label_note})"
-        )
-        print(f"Monitor: ssh {cluster} squeue --me -j {job_id}")
-        print(f"Logs:    runs/{cluster}_{job_id}/slurm-{job_id}_*.out on {cluster}")
+        # --spread --parsable prints one "<cluster>:<job_id>:<array tasks>" line per job.
+        for line in result.stdout.split():
+            cluster, job_id, tasks = line.split(":", 2)
+            label_note = f", label={label!r}" if label else ""
+            print(
+                f"Submitted {name} array job {job_id} "
+                f"(tasks {tasks} on {cluster}, {exp.time_limit} "
+                f"{exp.memory_gb} GB and {exp.vram_gb} GB of VRAM each{label_note})"
+            )
+            print(f"Monitor: ssh {cluster} squeue --me -j {job_id}")
+            print(f"Logs:    runs/{cluster}_{job_id}/slurm-{job_id}_*.out on {cluster}")
     return 0
 
 

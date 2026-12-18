@@ -52,7 +52,7 @@ def submit(monkeypatch, tmp_path):
         f"trap 'rmdir {lock}' EXIT\n"
         f'echo "$*" >> {calls}\n'
         f"code=$(head -n1 {codes}); sed -i 1d {codes}\n"
-        'sleep 0.1; echo 1234; exit "${code:-0}"\n',
+        'sleep 0.1; echo vulcan:1234:0-1; echo fir:99:2; exit "${code:-0}"\n',
     )
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(
@@ -98,6 +98,7 @@ def test_submit_command(submit):
         f"--time={exp.time_limit}",
         f"--vram={exp.vram_gb}GB",
         "--cpus-per-task=1",
+        "--spread",
         "--parsable",
         "--no-fetch-results",
     ):
@@ -106,6 +107,14 @@ def test_submit_command(submit):
         assert not any(f.startswith(banned) for f in flags), (
             f"{banned} comes from [tool.cluv]; trillium rejects --gpus and --mem"
         )
+
+
+def test_submit_reports_every_job_cluv_spread_the_array_over(submit, capsys):
+    submit("small_experiment")
+    out = capsys.readouterr().out
+    assert "array job 1234 (tasks 0-1 on vulcan" in out
+    assert "array job 99 (tasks 2 on fir" in out
+    assert "runs/fir_99/slurm-99_*.out on fir" in out
 
 
 def test_submit_asks_for_memory_as_cpus(submit):
