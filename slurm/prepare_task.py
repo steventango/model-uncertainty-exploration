@@ -15,7 +15,7 @@ from slurm.grid import prepare_task
 def bundle(array_index: int) -> list[int]:
     if "CLUV_TASKS_PER_JOB" not in os.environ:
         return [array_index]
-    from cluv.cli.submit_utils.spread import packed_tasks
+    from slurm.packing import packed_tasks
 
     return packed_tasks(
         os.environ["CLUV_ARRAY_TASKS"],

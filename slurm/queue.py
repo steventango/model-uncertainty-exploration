@@ -41,7 +41,7 @@ def active_task_ids(job_names: set[str]) -> set[int]:
     if "Not currently connected" in result.stdout:
         raise QueueCheckFailed(result.stdout.strip())
 
-    from cluv.cli.submit_utils.spread import TASKS_COMMENT_RE, packed_tasks
+    from slurm.packing import TASKS_COMMENT_RE, packed_tasks
 
     active: set[int] = set()
     for line in result.stdout.splitlines():

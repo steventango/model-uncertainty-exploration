@@ -174,7 +174,7 @@ def test_squeue_arguments_survive_clush_unquoted(monkeypatch):
     squeue = shlex.split(remote[2])
     assert squeue[0] == "squeue"
     assert squeue[squeue.index("-n") + 1] == ",".join(sorted(JOB_NAMES))
-    assert squeue[squeue.index("-o") + 1] == "%j,%i"
+    assert squeue[squeue.index("-o") + 1] == "%j,%i,%k"
 
 
 @pytest.mark.parametrize(
@@ -453,3 +453,18 @@ def test_run_sbatch_requires_venv(fake_cluster):
     shutil.rmtree(fake_cluster["project"] / ".venv")
     proc = _run_sbatch(fake_cluster["env"], "classic_grid")
     _assert_refused(fake_cluster, proc, "cluv sync")
+
+
+def test_seed_shards_split_each_config_over_consecutive_tasks():
+    configs = grid.sweep(env=("Pendulum-v1", "CartPole-v1"), label="x")
+    exp = grid.Experiment(name="sharded", configs=configs, num_seeds=10, seed_shards=3)
+    assert exp.num_tasks == 6
+    assert [exp.config(t).env for t in range(6)] == ["Pendulum-v1"] * 3 + [
+        "CartPole-v1"
+    ] * 3
+    assert [exp.first_seed(t) for t in range(6)] == [0, 10, 20] * 2
+    argv = grid._main_argv(exp, 4)
+    assert argv[argv.index("--env") + 1] == "CartPole-v1"
+    assert argv[argv.index("--seed") + 1] == "10"
+    assert argv[argv.index("--num-seeds") + 1] == "10"
+    assert exp.task_config(4)["base_seed"] == 10
