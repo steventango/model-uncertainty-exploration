@@ -170,6 +170,10 @@ class D4RLRemoteEnv:
     # D4RL's rlkit NormalizedBoxEnv: actions in [-1, 1] mapped onto ctrlrange.
     normalized_box: bool = False
 
+    # step() puts the pre-step state in info["sim"] (MBPO's exact true dynamics
+    # branch from it: ModelEnvironment(true_sim=True)); off by default (memory).
+    record_sim = False
+
     def __init__(self, xml_path):
         self._server = _ServerPool(xml_path, self.frame_skip)
         info = self._server.info
@@ -267,6 +271,8 @@ class D4RLRemoteEnv:
         truncated = (next_state.time >= self.episode_length) & ~terminated
         done = terminated | truncated
         info = {"final_observation": next_obs}
+        if self.record_sim:
+            info["sim"] = state
         reset_obs, reset_state = self.reset(key, params)
         state_out = jax.tree_util.tree_map(
             lambda r, s: jnp.where(done, r, s), reset_state, next_state

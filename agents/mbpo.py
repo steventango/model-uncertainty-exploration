@@ -226,8 +226,14 @@ class MBPOAgent:
                 k_start, k_roll = jax.random.split(key)
                 idx = jax.random.randint(k_start, (M,), lo, size)
                 obs0 = buffer.obs[idx]
+                # true_sim: branch from the real env's exact state at that row
+                sim0 = (
+                    jax.tree.map(lambda x: x[idx], buffer.info["sim"])
+                    if me.true_sim
+                    else jnp.zeros(M)
+                )
 
-                def one(obs, key):
+                def one(obs, sim, key):
                     k_z, key = jax.random.split(key)
                     state = ModelEnvState(
                         obs=obs,
@@ -235,6 +241,7 @@ class MBPOAgent:
                         time=0,
                         z=model.sample_index(k_z, me.samples),
                         last_action=me._zero_action,
+                        sim=sim if me.true_sim else None,
                     )
 
                     def step(carry, key):
@@ -265,11 +272,13 @@ class MBPOAgent:
                     # rollouts up to float rounding (matmul shapes change; ~0.1%
                     # in Q), peak memory of C rollouts (EIG over the index
                     # samples is the largest activation).
-                    split = lambda x: x.reshape((M // C, C) + x.shape[1:])
-                    tr = jax.lax.map(lambda a: jax.vmap(one)(*a), (split(obs0), split(keys)))
+                    split = lambda x: jax.tree.map(lambda y: y.reshape((M // C, C) + y.shape[1:]), x)
+                    tr = jax.lax.map(
+                        lambda a: jax.vmap(one)(*a), (split(obs0), split(sim0), split(keys))
+                    )
                     tr = jax.tree.map(lambda x: x.reshape((M,) + x.shape[2:]), tr)
                 else:
-                    tr = jax.vmap(one)(obs0, keys)  # (M, k, ...)
+                    tr = jax.vmap(one)(obs0, sim0, keys)  # (M, k, ...)
                 tr = jax.tree.map(lambda x: x.reshape((-1,) + x.shape[2:]), tr)
                 n = M * cfg.rollout_length
                 pos = (mbuf.ptr + jnp.arange(n)) % self.capacity

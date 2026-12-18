@@ -102,6 +102,10 @@ class Args:
     beta: float = 0.0
     """learned_online: SAC's model reward is r + beta * EIG (the model's
     epistemic information gain), as MBPO's --beta."""
+    dual: bool = False
+    """*_online: MBPO's two learners. The explore learner (reward r + beta * EIG)
+    acts in the real env; an eval learner (reward r) trains on its own model
+    rollouts from the same model and is the one evaluated."""
     """learned_online: SAC's replay buffer of model transitions (FIFO)."""
 
 
@@ -201,7 +205,8 @@ def sample(offline, n_off, online, count, key, batch_size):
 
 
 def _run_dyna(args, env, params, model_env, learner, model_params, states,
-              update_one, act_fn, refresh_stats, log_eval, loggers, key):
+              update_one, act_fn, refresh_stats, log_eval, loggers, key,
+              eval_states=None):
     """--train-env learned_online: blocks of stats_every real steps. Each block SAC
     acts in the real env (transitions train the model only), the model retrains
     on all real data, then SAC takes model_steps_per_real env steps and updates
@@ -221,7 +226,10 @@ def _run_dyna(args, env, params, model_env, learner, model_params, states,
         }
 
     real, MB = buffer(R), min(args.model_buffer, R * K)
-    mbuf = buffer(MB)
+    # learners: [explore] or, with --dual, [explore (r + beta EIG), eval (r)]
+    learners = [{"states": states, "mbuf": buffer(MB), "beta": args.beta}]
+    if eval_states is not None:
+        learners.append({"states": eval_states, "mbuf": buffer(MB), "beta": 0.0})
 
     @functools.partial(jax.jit, static_argnums=(5, 6))
     def collect(states, real, obs, est, key, n, learn, count):
@@ -275,13 +283,14 @@ def _run_dyna(args, env, params, model_env, learner, model_params, states,
     key, k_r = jax.random.split(key)
     obs, est = jax.vmap(env.reset)(jax.random.split(k_r, S))
     count, mcount, t0 = 0, 0, time.time()
-    mobs = mest = None
     next_eval = args.eval_every
     while count < R:
         learn = count >= args.random_steps
         n = min(B, R - count) if learn else min(args.random_steps, R)
         key, k = jax.random.split(key)
-        real, obs, est, fin = collect(states, real, obs, est, k, n, learn, jnp.int32(count))
+        real, obs, est, fin = collect(
+            learners[0]["states"], real, obs, est, k, n, learn, jnp.int32(count)
+        )
         count += n
         fin = np.asarray(fin)
         for i, lg in enumerate(loggers):
@@ -289,15 +298,21 @@ def _run_dyna(args, env, params, model_env, learner, model_params, states,
             if vals.size:
                 lg.log_scalar("train/real_episode_return", float(vals.mean()), count)
         mparams = model_params if learner is None else learner.retrain(real, count)
-        if mobs is None:
+        for ln in learners:
+            mp = {**mparams, "beta": jnp.full(S, ln["beta"])}
+            if "mobs" not in ln:
+                key, k = jax.random.split(key)
+                ln["mobs"], ln["mest"] = jax.vmap(model_env.reset)(jax.random.split(k, S), mp)
             key, k = jax.random.split(key)
-            mobs, mest = jax.vmap(model_env.reset)(jax.random.split(k, S), mparams)
-        key, k = jax.random.split(key)
-        states, mbuf, mobs, mest, losses = plan(
-            states, mbuf, mobs, mest, mparams, k, n * K, jnp.int32(mcount)
-        )
+            ln["states"], ln["mbuf"], ln["mobs"], ln["mest"], ln["losses"] = plan(
+                ln["states"], ln["mbuf"], ln["mobs"], ln["mest"], mp, k, n * K,
+                jnp.int32(mcount),
+            )
+            ln["states"] = refresh_stats(
+                ln["states"], ln["mbuf"]["obs"], jnp.int32(min(mcount + n * K, MB))
+            )
         mcount += n * K
-        states = refresh_stats(states, mbuf["obs"], jnp.int32(min(mcount, MB)))
+        losses, states = learners[-1]["losses"], learners[-1]["states"]  # evaluated
         if count >= next_eval or count == R:
             next_eval += args.eval_every
             for name, v in losses.items():
@@ -622,8 +637,13 @@ def main(args: Args):
             return states
 
     if args.train_env.endswith("_online"):
+        eval_states = None
+        if args.dual:
+            eval_states = jax.jit(jax.vmap(sac.init))(
+                jax.vmap(jax.random.fold_in, (0, None))(seed_keys, 1)
+            )
         _run_dyna(args, env, params, train_env, learner, train_params, states, update_one,
-                  act_fn, refresh_stats, log_eval, loggers, key)
+                  act_fn, refresh_stats, log_eval, loggers, key, eval_states)
         for lg in loggers:
             lg.close()
         open(os.path.join(run_dir, "COMPLETE"), "w").close()

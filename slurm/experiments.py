@@ -910,14 +910,24 @@ def _matrix_mbpo_arms(env):
         _matrix_mbpo(env, "R", f"coverage:{env}", "mbpo_R_1itdata", steps=1000,
                      **{"sac.real_ratio": 1.0}),
     )
-    if env == "Pendulum-v1":  # Walker's obs-rebuilt oracle is inexact (true_sim)
-        arms += (_matrix_mbpo(env, "R", None, "mbpo_R_true", oracle_dynamics=True),)
+    # D4RL: exact, branching from each buffer row's recorded engine state
+    arms += (_matrix_mbpo(env, "R", None, "mbpo_R_true", oracle_dynamics=True),)
     return arms
+
+
+def _matrix_dual_arms(env):
+    """SAC Dyna with MBPO's two learners (appended: task ids stay stable)."""
+    return (
+        _matrix_sac(env, "sac_learnedonlineDual", train_env="learned_online", dual=True),
+        _matrix_sac(env, "sac_learnedonlineEIGDual", train_env="learned_online",
+                    beta=1.0, dual=True),
+    )
 
 
 eigsuff_matrix_pendulum = Experiment(
     name="eigsuff_matrix_pendulum",
-    configs=_matrix_sac_arms("Pendulum-v1") + _matrix_mbpo_arms("Pendulum-v1"),
+    configs=_matrix_sac_arms("Pendulum-v1") + _matrix_mbpo_arms("Pendulum-v1")
+    + _matrix_dual_arms("Pendulum-v1"),
     num_seeds=10,
     seed_shards=3,
     time_limit="3:00:00",
@@ -928,7 +938,8 @@ eigsuff_matrix_pendulum = Experiment(
 eigsuff_matrix_walker = dataclasses.replace(
     eigsuff_matrix_pendulum,
     name="eigsuff_matrix_walker",
-    configs=_matrix_sac_arms("D4RL-Walker2d") + _matrix_mbpo_arms("D4RL-Walker2d"),
+    configs=_matrix_sac_arms("D4RL-Walker2d") + _matrix_mbpo_arms("D4RL-Walker2d")
+    + _matrix_dual_arms("D4RL-Walker2d"),
     num_seeds=5,
     seed_shards=2,
     description="Model vs planner matrix, Walker2d 20k: SAC/MBPO x real/true/learned(+EIG)/1-iteration",

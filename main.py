@@ -344,6 +344,9 @@ def main(args: Args):
                 if args.env in GYMNASIUM_MJX_ENVS
                 else make_d4rl_env(args.env)
             )
+            if args.oracle_dynamics and args.env in D4RL_ENVS:
+                # MBPO's exact true dynamics branch from the recorded state
+                base_env.record_sim = True
             single_env_params = base_env.default_params
             if has_state_reconstruction_wrapper(args.env):
                 # Expose the oracle obs_to_reward_terminated to the model env.
@@ -553,8 +556,11 @@ def main(args: Args):
                 env_params,
                 prediction_mode=args.model_env_mode,
                 explore_bonus=args.explore_bonus,
+                # D4RL: step the real engine from each buffer row's recorded
+                # state (exact); rebuilding it from obs drops the contact warm start
+                true_sim=args.oracle_dynamics and args.env in D4RL_ENVS,
                 true_step=make_oracle_step(env, args.env)
-                if args.oracle_dynamics
+                if args.oracle_dynamics and args.env not in D4RL_ENVS
                 else None,
             ),
             alpha=args.alpha,
