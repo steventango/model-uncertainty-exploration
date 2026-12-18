@@ -937,7 +937,7 @@ def _matrix_eigonly_arms(env):
 eigsuff_matrix_pendulum = Experiment(
     name="eigsuff_matrix_pendulum",
     configs=_matrix_sac_arms("Pendulum-v1") + _matrix_mbpo_arms("Pendulum-v1")
-    + _matrix_dual_arms("Pendulum-v1") + _matrix_eigonly_arms("Pendulum-v1"),
+    + _matrix_dual_arms("Pendulum-v1"),
     num_seeds=10,
     seed_shards=3,
     time_limit="3:00:00",
@@ -949,10 +949,23 @@ eigsuff_matrix_walker = dataclasses.replace(
     eigsuff_matrix_pendulum,
     name="eigsuff_matrix_walker",
     configs=_matrix_sac_arms("D4RL-Walker2d") + _matrix_mbpo_arms("D4RL-Walker2d")
-    + _matrix_dual_arms("D4RL-Walker2d") + _matrix_eigonly_arms("D4RL-Walker2d"),
+    + _matrix_dual_arms("D4RL-Walker2d"),
     num_seeds=5,
     seed_shards=2,
     description="Model vs planner matrix, Walker2d 20k: SAC/MBPO x real/true/learned(+EIG)/1-iteration",
+)
+
+# EIG-only arms of the matrix, separate so the matrix's finished tasks are not
+# resubmitted (the launcher's completion check misses them).
+eigsuff_matrix_eigonly_pendulum = dataclasses.replace(
+    eigsuff_matrix_pendulum,
+    name="eigsuff_matrix_eigonly_pendulum",
+    configs=_matrix_eigonly_arms("Pendulum-v1"),
+)
+eigsuff_matrix_eigonly_walker = dataclasses.replace(
+    eigsuff_matrix_walker,
+    name="eigsuff_matrix_eigonly_walker",
+    configs=_matrix_eigonly_arms("D4RL-Walker2d"),
 )
 
 # test experiment for launcher equivalence
@@ -1033,5 +1046,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_walker_sac_dyna,
         eigsuff_matrix_pendulum,
         eigsuff_matrix_walker,
+        eigsuff_matrix_eigonly_pendulum,
+        eigsuff_matrix_eigonly_walker,
     )
 }
