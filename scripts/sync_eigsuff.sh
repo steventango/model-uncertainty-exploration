@@ -3,6 +3,10 @@
 #
 #   scripts/sync_eigsuff.sh                          # rorqual, eigsuff_d4rl_mbpo_nd
 #   CLUSTERS="rorqual rocky" scripts/sync_eigsuff.sh eigsuff_d4rl_mbpo_nd eigsuff_classic
+#   # Pendulum at 40k steps x 30 seeds, as its own figure (pendulum_long.png):
+#   CLUSTERS=rocky PLOT_ARGS="--experiments eigsuff_pendulum_long eigsuff_pendulum_long_ppo \
+#     --envs Pendulum-v1 --name pendulum_long" \
+#     scripts/sync_eigsuff.sh eigsuff_pendulum_long eigsuff_pendulum_long_ppo
 #
 # Copies only config.json, tfevents files and COMPLETE markers (no checkpoints). The
 # remote root is each cluster's $SCRATCH/model-uncertainty-exploration/runs, read on
@@ -34,5 +38,6 @@ done
 
 cd scripts
 # ../.venv/bin/python plot_eigsuff.py --runs ../runs --out ../runs/eigsuff_plots --workers "$WORKERS"
-../.venv/bin/python plot_eigsuff_grid.py --runs ../runs --out ../runs/eigsuff_plots --workers "$WORKERS"
-echo "figures: $(cd .. && pwd)/runs/eigsuff_plots/grid.png"
+# shellcheck disable=SC2086  # PLOT_ARGS is a list of flags
+../.venv/bin/python plot_eigsuff_grid.py --runs ../runs --out ../runs/eigsuff_plots \
+  --workers "$WORKERS" ${PLOT_ARGS:-}

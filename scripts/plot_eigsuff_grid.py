@@ -1,7 +1,9 @@
 """One figure for the EIG-sufficiency grid: metrics down, env/dataset across.
 
 Reads the scalar caches beside each event file (plot_eigsuff.load_events), building
-the missing or stale ones first. A seed restarted after a node failure has two event files; the later
+the missing or stale ones first. An arm's tasks in one experiment (seed shards) are
+pooled into one run; a later experiment's run of the same arm replaces it once its
+curve reaches further. A seed restarted after a node failure has two event files; the later
 file's values win at each step. Bands are bootstrap 95% CIs over seeds.
 """
 
@@ -66,11 +68,11 @@ def identity(task):
     return cfg["env"], data, solver, reward
 
 
-def refresh_caches(runs, workers):
+def refresh_caches(runs, workers, experiments):
     """Write the scalar cache of every event file that has none or an older one."""
     stale = [
         ev
-        for exp in EXPERIMENTS
+        for exp in experiments
         for ev in glob.glob(os.path.join(runs, exp, "task_*", "seed_*", "events.*"))
         if not ev.endswith(".pkl") and not cache_fresh(ev)
     ]
@@ -100,18 +102,21 @@ def seed_series(seed_dir, tag):
     return seed_scalars(seed_dir)[tag]
 
 
+def seed_dirs(run):
+    """Every seed of a run: the seed_* dirs of all its tasks (seed shards)."""
+    return sorted(d for task in run for d in glob.glob(os.path.join(task, "seed_*")))
+
+
 @functools.cache
-def reach(task, tag="eval/mean_return"):
-    """Last step that every seed of the task has logged (where its band ends)."""
-    seeds = [set(seed_series(d, tag)) for d in glob.glob(os.path.join(task, "seed_*"))]
+def reach(run, tag="eval/mean_return"):
+    """Last step that every seed of the run has logged (where its band ends)."""
+    seeds = [set(seed_series(d, tag)) for d in seed_dirs(run)]
     common = set.intersection(*seeds) if seeds and all(seeds) else set()
     return max(common, default=-1)
 
 
-def band(task, tag, norm):
-    seeds = [
-        seed_series(d, tag) for d in sorted(glob.glob(os.path.join(task, "seed_*")))
-    ]
+def band(run, tag, norm):
+    seeds = [seed_series(d, tag) for d in seed_dirs(run)]
     seeds = [s for s in seeds if s]
     if not seeds:
         return None
@@ -120,7 +125,7 @@ def band(task, tag, norm):
         return None
     Y = np.array([[s[k] for k in steps] for s in seeds])
     if norm:
-        Y = normalize(identity(task)[0], Y)
+        Y = normalize(identity(run[0])[0], Y)
     idx = rng.integers(0, len(Y), (2000, len(Y)))
     boot = Y[idx].mean(1)
     lo, hi = np.percentile(boot, [2.5, 97.5], axis=0)
@@ -128,29 +133,34 @@ def band(task, tag, norm):
 
 
 def main(args):
-    refresh_caches(args.runs, args.workers)
+    experiments = args.experiments or EXPERIMENTS
+    columns = [c for c in COLUMNS if not args.envs or c[0] in args.envs]
+    refresh_caches(args.runs, args.workers, experiments)
     tasks = {}
-    for exp in EXPERIMENTS:
+    for exp in experiments:
+        runs = {}  # this experiment's tasks per arm: its seed shards
         for t in sorted(glob.glob(os.path.join(args.runs, exp, "task_*"))):
             if os.path.exists(os.path.join(t, "config.json")):
-                key = identity(t)
-                # a rerun replaces the original once its curve reaches further
-                if key not in tasks or reach(t) > reach(tasks[key]):
-                    tasks[key] = t
+                runs.setdefault(identity(t), []).append(t)
+        for key, run in runs.items():
+            run = tuple(run)
+            # a rerun replaces the original once its curve reaches further
+            if key not in tasks or reach(run) > reach(tasks[key]):
+                tasks[key] = run
     fig, axes = plt.subplots(
         len(ROWS),
-        len(COLUMNS),
-        figsize=(3.1 * len(COLUMNS), 2.6 * len(ROWS) + 1.0),
+        len(columns),
+        figsize=(max(3.1 * len(columns), 6.0), 2.6 * len(ROWS) + 1.0),
         squeeze=False,
     )
     # Share y only within one metric (row) and one env (its dataset columns).
     first = {}
-    for c, (env, _, _) in enumerate(COLUMNS):
+    for c, (env, _, _) in enumerate(columns):
         first.setdefault(env, c)
         for r in range(len(ROWS)):
             if first[env] != c:
                 axes[r, c].sharey(axes[r, first[env]])
-    for c, (env, data, title) in enumerate(COLUMNS):
+    for c, (env, data, title) in enumerate(columns):
         xmax = 0
         for r, (tag, ylab, norm, log) in enumerate(ROWS):
             ax = axes[r, c]
@@ -198,26 +208,28 @@ def main(args):
                 labels.append(ll)
     order = [s[1] for s in SERIES]
     pairs = sorted(zip(h, labels), key=lambda p: order.index(p[1]))
+    ncol = 6 if len(columns) > 2 else 2
     fig.legend(
         *zip(*pairs),
         loc="upper center",
-        ncol=6,
+        ncol=ncol,
         frameon=False,
         fontsize=11,
         handlelength=2.2,
     )
-    H = fig.get_figheight()
+    H, W = fig.get_figheight(), fig.get_figwidth()
+    legend_rows = -(-len(pairs) // ncol)
     fig.subplots_adjust(
-        left=0.105,
+        left=max(0.105, 1.95 / W),
         right=0.995,
         bottom=0.6 / H,
-        top=1 - 1.25 / H,
+        top=1 - (0.65 + 0.3 * legend_rows) / H,
         wspace=0.3,
         hspace=0.12,
     )
     fig.supxlabel("Step (×10$^3$)", fontsize=13, y=0.05 / H)
     os.makedirs(args.out, exist_ok=True)
-    stem = os.path.join(args.out, "grid")
+    stem = os.path.join(args.out, args.name)
     fig.savefig(stem + ".png", dpi=130)
     fig.savefig(stem + ".pdf")
     print(os.path.abspath(stem + ".png"))
@@ -228,4 +240,9 @@ if __name__ == "__main__":
     p.add_argument("--runs", default="runs")
     p.add_argument("--out", default="runs/eigsuff_plots")
     p.add_argument("--workers", type=int, default=8)
+    p.add_argument(
+        "--experiments", nargs="+", help="experiments to read (default: plot_eigsuff's)"
+    )
+    p.add_argument("--envs", nargs="+", help="only these envs' columns")
+    p.add_argument("--name", default="grid", help="output file stem")
     main(p.parse_args())
