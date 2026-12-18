@@ -968,6 +968,20 @@ eigsuff_matrix_eigonly_walker = dataclasses.replace(
     configs=_matrix_eigonly_arms("D4RL-Walker2d"),
 )
 
+# The matrix arms first queued on vulcan (cancelled there, never started), on
+# their own so the matrix's finished tasks are not resubmitted.
+eigsuff_matrix_extra_pendulum = dataclasses.replace(
+    eigsuff_matrix_pendulum,
+    name="eigsuff_matrix_extra_pendulum",
+    configs=_matrix_dual_arms("Pendulum-v1"),
+)
+eigsuff_matrix_extra_walker = dataclasses.replace(
+    eigsuff_matrix_walker,
+    name="eigsuff_matrix_extra_walker",
+    configs=(_matrix_mbpo("D4RL-Walker2d", "R", None, "mbpo_R_true", oracle_dynamics=True),)
+    + _matrix_dual_arms("D4RL-Walker2d"),
+)
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -1048,5 +1062,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_matrix_walker,
         eigsuff_matrix_eigonly_pendulum,
         eigsuff_matrix_eigonly_walker,
+        eigsuff_matrix_extra_pendulum,
+        eigsuff_matrix_extra_walker,
     )
 }
