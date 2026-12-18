@@ -589,6 +589,37 @@ eigsuff_sac_classic = Experiment(
     description="EIG sufficiency baseline: SAC from scratch on Pendulum and MountainCarContinuous",
 )
 
+# Pendulum column of eigsuff_plots/grid.png at twice the length (40k real steps) and
+# 30 seeds (3 shards of 10, each under the 3 h tier): MBPO and model-based PPO x
+# {R, R+EIG, EIG} + coverage, and SAC from scratch (episodes reset since 51027ff).
+_PENDULUM_LONG_STEPS = 2 * EIG_CLASSIC_STEPS["Pendulum-v1"]
+eigsuff_pendulum_long = Experiment(
+    name="eigsuff_pendulum_long",
+    configs=(
+        *_eig_grid(
+            "mbpo", ("Pendulum-v1",), lambda e: _PENDULUM_LONG_STEPS, d4rl=False
+        ),
+        *_eig_grid("ppo", ("Pendulum-v1",), lambda e: _PENDULUM_LONG_STEPS, d4rl=False),
+        dataclasses.replace(
+            _eig_o2o("sac", "Pendulum-v1", None),
+            label="sac_R_scratch",
+            overrides=(
+                ("env", "Pendulum-v1"),
+                ("algo", "sac"),
+                ("online_steps", _PENDULUM_LONG_STEPS),
+                ("random_steps", 1000),
+                ("eval_every", 1000),
+            ),
+        ),
+    ),
+    num_seeds=10,
+    seed_shards=3,
+    time_limit="3:00:00",
+    memory_gb=32,
+    vram_gb=10,
+    description="EIG sufficiency, Pendulum 40k steps: {MBPO, MB-PPO} x {R,R+EIG,EIG} + coverage, SAC",
+)
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -652,5 +683,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_d4rl_mbpo_nd,
         eigsuff_classic_mbpo_nd,
         eigsuff_sac_classic,
+        eigsuff_pendulum_long,
     )
 }
