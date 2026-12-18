@@ -648,6 +648,65 @@ eigsuff_pendulum_oracle = dataclasses.replace(
     ),
     description="Pendulum 40k steps: MBPO and MB-PPO planning on the true dynamics (solver ceiling vs SAC)",
 )
+# Why MBPO's SAC trails standalone SAC on Pendulum even on the true dynamics:
+# standalone uses target entropy -3 (MBPO: -action_dim = -1) and real data only.
+_SAC_GAP_ABLATIONS = {
+    "ent3": (("sac.target_entropy", -3.0),),
+    "real": (("sac.real_ratio", 1.0),),
+    "both": (("sac.target_entropy", -3.0), ("sac.real_ratio", 1.0)),
+    # Dyna-style SAC: standalone SAC's entropy, half real data, true-dynamics
+    # rollouts 10 long (no compounding error), same simulated steps (40 x 10).
+    "dyna": (
+        ("sac.target_entropy", -3.0),
+        ("sac.real_ratio", 0.5),
+        ("sac.rollout_length", 10),
+        ("sac.rollouts_per_step", 40),
+    ),
+}
+eigsuff_pendulum_sacgap = dataclasses.replace(
+    _pendulum_long,
+    name="eigsuff_pendulum_sacgap",
+    configs=tuple(
+        dataclasses.replace(
+            _eig_run(
+                "mbpo",
+                "Pendulum-v1",
+                "R",
+                None,
+                _PENDULUM_LONG_STEPS,
+                extra=(("oracle_dynamics", True), *extra),
+            ),
+            label=f"mbpo_R_oracle{name}",
+        )
+        for name, extra in _SAC_GAP_ABLATIONS.items()
+    ),
+    description="Pendulum 40k, MBPO on true dynamics: SAC target entropy -3 / real data only / both / dyna",
+)
+# Walker2d (scratch, 100k): is MBPO's gap to SAC (968) the model or the planner?
+# The D4RL engine steps on one CPU core, so one seed per task; "real" never uses
+# model rollouts, so it needs no oracle.
+_WALKER_ARMS = {
+    "oracle": (("oracle_dynamics", True),),
+    "oracleent3": (("oracle_dynamics", True), ("sac.target_entropy", -3.0)),
+    "real": (("sac.real_ratio", 1.0),),
+    "oracledyna": (("oracle_dynamics", True), *_SAC_GAP_ABLATIONS["dyna"]),
+}
+eigsuff_walker_planner = Experiment(
+    name="eigsuff_walker_planner",
+    configs=tuple(
+        dataclasses.replace(
+            _eig_run("mbpo", "D4RL-Walker2d", "R", None, 100_000, extra=extra),
+            label=f"mbpo_R_{name}",
+        )
+        for name, extra in _WALKER_ARMS.items()
+    ),
+    num_seeds=1,
+    seed_shards=5,
+    time_limit="3:00:00",
+    memory_gb=32,
+    vram_gb=8,
+    description="Walker2d 100k, MBPO R: true dynamics / +entropy -3 / real data only / dyna",
+)
 
 # test experiment for launcher equivalence
 small_experiment = Experiment(
@@ -715,5 +774,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_pendulum_long,
         eigsuff_pendulum_long_ppo,
         eigsuff_pendulum_oracle,
+        eigsuff_pendulum_sacgap,
+        eigsuff_walker_planner,
     )
 }
