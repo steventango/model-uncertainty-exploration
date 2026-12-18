@@ -59,6 +59,9 @@ class ModelEnvState(environment.EnvState):
     time: int
     z: jnp.ndarray
     last_action: jnp.ndarray
+    # true_sim: the real env's full state (e.g. MuJoCo's contact-solver warm
+    # start, which the obs lacks), carried through the episode.
+    sim: Any = None
 
 
 @struct.dataclass
@@ -138,9 +141,16 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         uncertainty_threshold: float | None = None,
         halt_reward: float | None = None,
         true_step: Callable[..., jax.Array] | None = None,
+        true_sim: bool = False,
     ):
         """``true_step(key, state, action, env_params) -> next obs``: plan on the true dynamics
-        (the solver check); the model still supplies the exploration bonus."""
+        (the solver check); the model still supplies the exploration bonus.
+
+        ``true_sim``: step the real env itself, its full state carried in
+        ``ModelEnvState.sim`` from an env reset (reset_source "env"), with its own
+        reward and termination: exactly the real env. ``true_step`` instead rebuilds
+        the state from each obs, which drops state the obs lacks (MuJoCo's contact
+        warm start: D4RL Walker2d's next obs differs by up to ~9 during contact)."""
         if prediction_mode not in ("mean", "sample"):
             raise ValueError(
                 f"prediction_mode must be 'mean' or 'sample', got {prediction_mode!r}"
@@ -165,6 +175,9 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         self.uncertainty_threshold = uncertainty_threshold
         self.halt_reward = halt_reward
         self.true_step = true_step
+        if true_sim and reset_source != "env":
+            raise ValueError("true_sim needs reset_source 'env' (a real env state)")
+        self.true_sim = true_sim
         self._zero_action = jnp.zeros_like(
             env.action_space(single_env_params).sample(jax.random.key(0))
         )
@@ -250,7 +263,12 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         if not mean:
             key, key_sample = jax.random.split(key)
         y = model.predict_mean(x) if mean else model.predict_sample(x, state.z[0])
-        if self.true_step is None:
+        sim = state.sim
+        if self.true_sim:
+            obs, sim, r_sim, term_sim, _ = self._real_env.step_env(
+                key_sample, state.sim, action, params.env_params
+            )
+        elif self.true_step is None:
             obs = model.predict_next_obs(x, state.obs, state.z[0], key_sample, mean)
         else:
             obs = self.true_step(key_sample, state, action, params.env_params)
@@ -272,14 +290,16 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         obs_space = self._real_env.observation_space(params.env_params)
         if isinstance(obs_space, spaces.Box):
             obs = jnp.clip(obs, obs_space.low, obs_space.high)
-        if params.obs_low is not None and self.true_step is None:
+        if params.obs_low is not None and self.true_step is None and not self.true_sim:
             # Keep imagined states inside the observed data range: sampled
             # models extrapolate unboundedly off-data and feed it back as input.
             obs = jnp.clip(obs, params.obs_low, params.obs_high)
         if self.explore_bonus == "rnd":
             # Novelty of the predicted next observation.
             r_intrinsic = params.rnd(obs)
-        if self.oracle_reward_terminated:
+        if self.true_sim:
+            r_exploit, terminated = r_sim, term_sim
+        elif self.oracle_reward_terminated:
             if hasattr(self._real_env, "obs_to_reward_terminated"):
                 r_exploit, terminated = self._real_env.obs_to_reward_terminated(
                     state.obs, action, obs, params.env_params
@@ -305,6 +325,7 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
             time=state.time + 1,
             z=state.z,
             last_action=jnp.asarray(action),
+            sim=sim,
         )
         return obs, state, r, terminated, {"uncertainty": r_intrinsic}
 
@@ -314,13 +335,15 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         model = params.model
         key, key_reset, key_z, key_idx = jax.random.split(key, 4)
         if self.reset_source == "env":
-            obs, _ = self._real_env.reset_env(key_reset, params.env_params)
+            obs, sim = self._real_env.reset_env(key_reset, params.env_params)
+            sim = sim if self.true_sim else None
         else:
             # "buffer" or "init": sample a buffer row by the supplied weights.
             idx = jax.random.choice(
                 key_idx, params.init_obs.shape[0], p=params.init_weights
             )
             obs = params.init_obs[idx]
+            sim = None
         z = model.sample_index(key_z, self.samples)
         state = ModelEnvState(
             obs=obs,
@@ -328,6 +351,7 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
             time=0,
             z=z,
             last_action=self._zero_action,
+            sim=sim,
         )
         return obs, state
 

@@ -1,17 +1,17 @@
 """Standalone SAC trained entirely inside a model of the env
 (``offline_to_online.py --train-env``); evaluation stays in the real env.
 
-* ``true_model``: :class:`model_env.ModelEnvironment` stepping the true dynamics
-  (``main.make_oracle_step``): the model-env plumbing (resets, truncation, oracle
-  reward) with no model error.
+* ``true_model``: :class:`model_env.ModelEnvironment` stepping the real env with
+  its full state carried through the episode (``true_sim``): the model-env
+  plumbing with no model error, identical to the real env.
 * ``learned_model``: the same, stepping a frozen ENN per seed, first trained on
   ``--model-dataset`` (default: the env's uniform-coverage file) for
   ``--model-rounds`` rounds of the model's update steps, as MBPO trains it each
   update. Imagined obs are clipped to the dataset's range, as MBPO's
   ``--clip-obs-to-data`` does.
 
-Both use the oracle reward/termination of the predicted transition and reset to
-the real env's initial-state distribution.
+``learned_model`` uses the oracle reward/termination of the predicted transition;
+both reset to the real env's initial-state distribution.
 """
 
 import os
@@ -85,8 +85,6 @@ class ModelTrainEnv:
 
 def build(args, num_seeds, key):
     """(ModelTrainEnv, per-seed params pytree with leading axis num_seeds)."""
-    from main import make_oracle_step  # heavy import, only for model training envs
-
     true = args.train_env == "true_model"
     base, env_params = _base_env(args.env)
     space = base.action_space(env_params)
@@ -99,7 +97,7 @@ def build(args, num_seeds, key):
         explore_bonus="eig",
         oracle_reward_terminated=True,
         reset_source="env",
-        true_step=make_oracle_step(base, args.env) if true else None,
+        true_sim=true,
     )
 
     data = None

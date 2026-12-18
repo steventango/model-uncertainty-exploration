@@ -739,7 +739,50 @@ eigsuff_walker_sac_in_model = Experiment(
     ),
     description="Walker2d 100k: standalone SAC trained inside the true / a learned (coverage) model",
 )
+# true_model now carries the real env's full state (ModelEnvironment.true_sim);
+# the first true_model runs rebuilt it from each obs and lost MuJoCo's warm start.
+eigsuff_sac_in_true_sim = Experiment(
+    name="eigsuff_sac_in_true_sim",
+    configs=(
+        eigsuff_walker_sac_in_model.configs[0],
+        _sac_in_model("Pendulum-v1", _PENDULUM_LONG_STEPS, "true_model", 0),
+    ),
+    num_seeds=5,
+    seed_shards=1,
+    time_limit="3:00:00",
+    memory_gb=32,
+    vram_gb=8,
+    description="Standalone SAC inside the exact true dynamics (full state carried): Walker2d, Pendulum",
+)
 
+# Walker: MBPO's SAC on real data only scores 52 vs standalone SAC's 968. Which
+# planner setting? Standalone takes 1 update/step at target entropy -3 (MBPO: 20
+# and -action_dim = -6). No model data, so no oracle needed.
+_WALKER_SAC_ARMS = {
+    "realutd1": (("sac.real_ratio", 1.0), ("sac.updates_per_step", 1)),
+    "realent3": (("sac.real_ratio", 1.0), ("sac.target_entropy", -3.0)),
+    "realutd1ent3": (
+        ("sac.real_ratio", 1.0),
+        ("sac.updates_per_step", 1),
+        ("sac.target_entropy", -3.0),
+    ),
+}
+eigsuff_walker_sacknobs = Experiment(
+    name="eigsuff_walker_sacknobs",
+    configs=tuple(
+        dataclasses.replace(
+            _eig_run("mbpo", "D4RL-Walker2d", "R", None, 100_000, extra=extra),
+            label=f"mbpo_R_{name}",
+        )
+        for name, extra in _WALKER_SAC_ARMS.items()
+    ),
+    num_seeds=1,
+    seed_shards=5,
+    time_limit="3:00:00",
+    memory_gb=32,
+    vram_gb=8,
+    description="Walker2d 100k, MBPO SAC on real data only: 1 update/step, entropy -3, both",
+)
 # MBPO's SAC on real data only still trails standalone SAC (-257 vs -148): match
 # its update ratio (standalone: 1 gradient step per env step; MBPO: 20).
 _SAC_UTD_ARMS = {
@@ -863,5 +906,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_pendulum_fixed,
         eigsuff_pendulum_sac_in_model,
         eigsuff_walker_sac_in_model,
+        eigsuff_walker_sacknobs,
+        eigsuff_sac_in_true_sim,
     )
 }
