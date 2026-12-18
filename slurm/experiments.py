@@ -629,6 +629,25 @@ eigsuff_pendulum_long_ppo = dataclasses.replace(
     pack=False,
     description="EIG sufficiency, Pendulum 40k steps: MB-PPO x {R,R+EIG,EIG} + coverage",
 )
+eigsuff_pendulum_oracle = dataclasses.replace(
+    _pendulum_long,
+    name="eigsuff_pendulum_oracle",
+    configs=tuple(
+        dataclasses.replace(
+            _eig_run(
+                solver,
+                "Pendulum-v1",
+                "R",
+                None,
+                _PENDULUM_LONG_STEPS,
+                extra=(("oracle_dynamics", True),),
+            ),
+            label=f"{solver}_R_oracle",
+        )
+        for solver in ("mbpo", "ppo")
+    ),
+    description="Pendulum 40k steps: MBPO and MB-PPO planning on the true dynamics (solver ceiling vs SAC)",
+)
 
 # test experiment for launcher equivalence
 small_experiment = Experiment(
@@ -695,5 +714,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_sac_classic,
         eigsuff_pendulum_long,
         eigsuff_pendulum_long_ppo,
+        eigsuff_pendulum_oracle,
     )
 }

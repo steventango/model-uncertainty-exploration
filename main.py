@@ -553,6 +553,9 @@ def main(args: Args):
                 env_params,
                 prediction_mode=args.model_env_mode,
                 explore_bonus=args.explore_bonus,
+                true_step=make_oracle_step(env, args.env)
+                if args.oracle_dynamics
+                else None,
             ),
             alpha=args.alpha,
             beta=args.beta,
