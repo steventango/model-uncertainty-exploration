@@ -10,8 +10,12 @@
   update. Imagined obs are clipped to the dataset's range, as MBPO's
   ``--clip-obs-to-data`` does.
 
-``learned_model`` uses the oracle reward/termination of the predicted transition;
-both reset to the real env's initial-state distribution.
+* ``learned_online`` (Dyna-style): SAC acts in the real env and its transitions
+  train the model only (``OnlineModel.retrain`` each block, one round of the
+  model's update steps, as MBPO); SAC itself trains only inside the model.
+
+The learned models use the oracle reward/termination of the predicted
+transition; all reset to the real env's initial-state distribution.
 """
 
 import os
@@ -31,6 +35,7 @@ from model_env import ModelEnvironment
 from models import make_batched_model, make_batched_rngs, make_batched_train_model
 from models.base import head_out_features
 from offline_data import load_d4rl_transitions
+from ppo import Transition
 
 
 def _base_env(env_name):
@@ -83,8 +88,46 @@ class ModelTrainEnv:
         return self.me.step(key, state, a, self._params(p))
 
 
+class OnlineModel:
+    """learned_online: retrains the per-seed models on the real data so far."""
+
+    def __init__(self, models, train_state, train, rngs, low, high):
+        self.models, self.train_state, self.train, self.rngs = models, train_state, train, rngs
+        self.low, self.high = low, high
+
+    def retrain(self, real, size):
+        """``real``: offline_to_online's buffer dict (S, N, ...), actions in
+        [-1, 1]; ``size``: rows filled. Returns the new per-seed env params."""
+        action = self.low + (real["action"] + 1.0) * 0.5 * (self.high - self.low)
+        zeros = jnp.zeros(real["reward"].shape)
+        data = Transition(
+            terminated=real["terminated"],
+            truncated=jnp.zeros_like(real["terminated"]),
+            action=action,
+            value=zeros,
+            next_value=zeros,
+            reward=real["reward"],
+            log_prob=zeros,
+            obs=real["obs"],
+            info={"final_observation": real["next_obs"]},
+            raw_obs=real["obs"],
+            raw_action=action,
+            raw_reward=real["reward"],
+        )
+        self.train(self.models, self.train_state, data, jnp.asarray(size), self.rngs)
+        valid = (jnp.arange(real["obs"].shape[1]) < size)[None, :, None]
+        both = jnp.concatenate([real["obs"], real["next_obs"]], axis=1)
+        vb = jnp.concatenate([valid, valid], axis=1)
+        return {
+            "model": nnx.split(self.models)[1],
+            "obs_low": jnp.min(both, axis=1, where=vb, initial=jnp.inf),
+            "obs_high": jnp.max(both, axis=1, where=vb, initial=-jnp.inf),
+        }
+
+
 def build(args, num_seeds, key):
-    """(ModelTrainEnv, per-seed params pytree with leading axis num_seeds)."""
+    """(ModelTrainEnv, per-seed params pytree with leading axis num_seeds,
+    OnlineModel for learned_online else None)."""
     true = args.train_env == "true_model"
     base, env_params = _base_env(args.env)
     space = base.action_space(env_params)
@@ -101,11 +144,12 @@ def build(args, num_seeds, key):
     )
 
     data = None
-    if not true:
+    online = args.train_env == "learned_online"
+    if not true and not online:
         path = _dataset_path(args.model_dataset, args.env)
         data, *_ = load_d4rl_transitions(path)
         print(f"model data {path}: N={data.obs.shape[0]}", flush=True)
-    n = 1 if data is None else int(data.obs.shape[0])
+    n = args.online_steps if online else 1 if data is None else int(data.obs.shape[0])
     model_config = model_config_dict(
         args.model, max_data=n, minibatch_size=env_params.max_steps_in_episode
     )
@@ -145,4 +189,11 @@ def build(args, num_seeds, key):
     p["model"] = model_state
     low = jnp.broadcast_to(jnp.asarray(space.low, jnp.float32), (act_dim,))
     high = jnp.broadcast_to(jnp.asarray(space.high, jnp.float32), (act_dim,))
-    return ModelTrainEnv(me, env_params, model_def, low, high), p
+    learner = None
+    if online:
+        train = make_batched_train_model(
+            args.model.name, model_config["UPDATE_STEPS"], model_config["MINIBATCH_SIZE"]
+        )
+        rngs = make_batched_rngs(jax.random.split(k_rngs, num_seeds))
+        learner = OnlineModel(models, train_state, train, rngs, low, high)
+    return ModelTrainEnv(me, env_params, model_def, low, high), p, learner

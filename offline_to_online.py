@@ -27,6 +27,7 @@ averaged over ``--eval-episodes`` parallel episodes, every ``--eval-every``).
 """
 
 import dataclasses
+import functools
 import json
 import math
 import os
@@ -82,7 +83,7 @@ class Args:
     """Offline updates per jitted call (progress/log granularity)."""
     log_dir: str = "runs/offline_to_online"
     label: str = ""
-    train_env: Literal["real", "true_model", "learned_model"] = "real"
+    train_env: Literal["real", "true_model", "learned_model", "learned_online"] = "real"
     """--algo sac from scratch: where SAC gathers its experience (sac_model_env.py);
     evaluation is always in the real env."""
     model_dataset: str = "coverage"
@@ -92,6 +93,11 @@ class Args:
     """learned_model: training rounds of the model's update steps (MBPO's 40k
     Pendulum run trains 160)."""
     model: ENNConfig = dataclasses.field(default_factory=ENNConfig)
+    model_steps_per_real: int = 20
+    """learned_online: SAC env steps (and updates) in the model per real step
+    (MBPO's 20 updates per real step)."""
+    model_buffer: int = 1_000_000
+    """learned_online: SAC's replay buffer of model transitions (FIFO)."""
 
 
 class Temperature(nnx.Module):
@@ -187,6 +193,115 @@ def sample(offline, n_off, online, count, key, batch_size):
         pick("terminated").astype(jnp.float32),
         pick("next_obs"),
     )
+
+
+def _run_dyna(args, env, params, model_env, learner, states, update_one, act_fn,
+              refresh_stats, log_eval, loggers, key):
+    """--train-env learned_online: blocks of stats_every real steps. Each block SAC
+    acts in the real env (transitions train the model only), the model retrains
+    on all real data, then SAC takes model_steps_per_real env steps and updates
+    per real step inside the model. random_steps real steps of uniform actions
+    seed the model first. Logged against real-env steps."""
+    S, R, B, K = len(loggers), args.online_steps, args.stats_every, args.model_steps_per_real
+    obs_dim = env.observation_space(params).shape[0]
+    act_dim = env.action_space(params).shape[0]
+
+    def buffer(n):
+        return {
+            "obs": jnp.zeros((S, n, obs_dim)),
+            "action": jnp.zeros((S, n, act_dim)),
+            "reward": jnp.zeros((S, n)),
+            "terminated": jnp.zeros((S, n), bool),
+            "next_obs": jnp.zeros((S, n, obs_dim)),
+        }
+
+    real, MB = buffer(R), min(args.model_buffer, R * K)
+    mbuf = buffer(MB)
+
+    @functools.partial(jax.jit, static_argnums=(5, 6))
+    def collect(states, real, obs, est, key, n, learn, count):
+        def body(carry, key):
+            real, obs, est, ret, count = carry
+            k_a, k_e = jax.random.split(key)
+            if learn:
+                a = jax.vmap(act_fn)(states, obs, jax.random.split(k_a, S))
+            else:
+                a = jax.random.uniform(k_a, (S, act_dim), minval=-1, maxval=1)
+            a = jnp.clip(a, -1.0, 1.0)
+            obs2, est, r, term, trunc, info = jax.vmap(env.step, (0, 0, 0, None))(
+                jax.random.split(k_e, S), est, a, params
+            )
+            row = {"obs": obs, "action": a, "reward": r, "terminated": term,
+                   "next_obs": info["final_observation"]}
+            real = jax.tree.map(lambda b, x: b.at[:, count].set(x), real, row)
+            ret = ret + r
+            done = term | trunc
+            fin = jnp.where(done, ret, jnp.nan)
+            return (real, obs2, est, jnp.where(done, 0.0, ret), count + 1), fin
+
+        carry = (real, obs, est, jnp.zeros(S), count)
+        (real, obs, est, _, _), fin = jax.lax.scan(body, carry, jax.random.split(key, n))
+        return real, obs, est, fin
+
+    @functools.partial(jax.jit, static_argnums=(6,))
+    def plan(states, mbuf, mobs, mest, mparams, key, n, mcount):
+        def body(carry, key):
+            states, mbuf, mobs, mest, mcount = carry
+            k_a, k_e, k_u = jax.random.split(key, 3)
+            a = jnp.clip(jax.vmap(act_fn)(states, mobs, jax.random.split(k_a, S)), -1.0, 1.0)
+            obs2, mest, r, term, _, info = jax.vmap(model_env.step)(
+                jax.random.split(k_e, S), mest, a, mparams
+            )
+            row = {"obs": mobs, "action": a, "reward": r, "terminated": term,
+                   "next_obs": info["final_observation"]}
+            mbuf = jax.tree.map(lambda b, x: b.at[:, mcount % MB].set(x), mbuf, row)
+            mcount = mcount + 1
+            states, losses = jax.vmap(
+                lambda st, on, k: update_one(st, on, jnp.minimum(mcount, MB), k)
+            )(states, mbuf, jax.random.split(k_u, S))
+            return (states, mbuf, obs2, mest, mcount), losses
+
+        carry = (states, mbuf, mobs, mest, mcount)
+        (states, mbuf, mobs, mest, mcount), losses = jax.lax.scan(
+            body, carry, jax.random.split(key, n)
+        )
+        return states, mbuf, mobs, mest, jax.tree.map(lambda x: x[-1], losses)
+
+    key, k_r = jax.random.split(key)
+    obs, est = jax.vmap(env.reset)(jax.random.split(k_r, S))
+    count, mcount, t0 = 0, 0, time.time()
+    mobs = mest = None
+    next_eval = args.eval_every
+    while count < R:
+        learn = count >= args.random_steps
+        n = min(B, R - count) if learn else min(args.random_steps, R)
+        key, k = jax.random.split(key)
+        real, obs, est, fin = collect(states, real, obs, est, k, n, learn, jnp.int32(count))
+        count += n
+        fin = np.asarray(fin)
+        for i, lg in enumerate(loggers):
+            vals = fin[:, i][~np.isnan(fin[:, i])]
+            if vals.size:
+                lg.log_scalar("train/real_episode_return", float(vals.mean()), count)
+        mparams = learner.retrain(real, count)
+        if mobs is None:
+            key, k = jax.random.split(key)
+            mobs, mest = jax.vmap(model_env.reset)(jax.random.split(k, S), mparams)
+        key, k = jax.random.split(key)
+        states, mbuf, mobs, mest, losses = plan(
+            states, mbuf, mobs, mest, mparams, k, n * K, jnp.int32(mcount)
+        )
+        mcount += n * K
+        states = refresh_stats(states, mbuf["obs"], jnp.int32(min(mcount, MB)))
+        if count >= next_eval or count == R:
+            next_eval += args.eval_every
+            for name, v in losses.items():
+                for i, lg in enumerate(loggers):
+                    lg.log_scalar(f"online/{name}", float(np.asarray(v)[i]), count)
+            print(f"online {count:>7d} real steps, {mcount} model steps "
+                  f"({time.time() - t0:.0f}s)", flush=True)
+            key, k = jax.random.split(key)
+            log_eval(states, count, k)
 
 
 class GymnaxEnv:
@@ -386,6 +501,7 @@ def main(args: Args):
         "terminated": jnp.zeros((S, args.online_steps), bool),
         "next_obs": jnp.zeros((S, args.online_steps, obs_dim)),
     }
+    learner = None
     if args.train_env == "real":
 
         def train_reset(keys):
@@ -400,7 +516,7 @@ def main(args: Args):
         import sac_model_env
 
         key, k = jax.random.split(key)
-        train_env, train_params = sac_model_env.build(args, S, k)
+        train_env, train_params, learner = sac_model_env.build(args, S, k)
 
         def train_reset(keys):
             return jax.vmap(train_env.reset)(keys, train_params)
@@ -483,6 +599,14 @@ def main(args: Args):
 
         def refresh_stats(states, online_obs, count):
             return states
+
+    if learner is not None:
+        _run_dyna(args, env, params, train_env, learner, states, update_one,
+                  act_fn, refresh_stats, log_eval, loggers, key)
+        for lg in loggers:
+            lg.close()
+        open(os.path.join(run_dir, "COMPLETE"), "w").close()
+        return
 
     count = 0
     t0 = time.time()

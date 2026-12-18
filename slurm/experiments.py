@@ -739,6 +739,25 @@ eigsuff_walker_sac_in_model = Experiment(
     ),
     description="Walker2d 100k: standalone SAC trained inside the true / a learned (coverage) model",
 )
+# Dyna-style: SAC acts in the real env, its data trains the model, and SAC
+# trains only inside the model (20 model steps + updates per real step).
+eigsuff_pendulum_sac_dyna = dataclasses.replace(
+    _pendulum_long,
+    name="eigsuff_pendulum_sac_dyna",
+    configs=(_sac_in_model("Pendulum-v1", _PENDULUM_LONG_STEPS, "learned_online", 0),),
+    description="Pendulum 40k: SAC trained only in a model learned from its own real data",
+)
+eigsuff_walker_sac_dyna = dataclasses.replace(
+    eigsuff_walker_sac_in_model,
+    name="eigsuff_walker_sac_dyna",
+    configs=(
+        _sac_in_model(
+            "D4RL-Walker2d", 100_000, "learned_online", 0,
+            (("model.epinet.learnable_hidden_dim", 128),),
+        ),
+    ),
+    description="Walker2d 100k: SAC trained only in a model learned from its own real data",
+)
 # true_model now carries the real env's full state (ModelEnvironment.true_sim);
 # the first true_model runs rebuilt it from each obs and lost MuJoCo's warm start.
 eigsuff_sac_in_true_sim = Experiment(
@@ -908,5 +927,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_walker_sac_in_model,
         eigsuff_walker_sacknobs,
         eigsuff_sac_in_true_sim,
+        eigsuff_pendulum_sac_dyna,
+        eigsuff_walker_sac_dyna,
     )
 }
