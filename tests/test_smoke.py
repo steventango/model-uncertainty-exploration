@@ -144,16 +144,23 @@ CASES = {
 
 
 def _all_scalars(log_dir):
-    """Every logged scalar except wall-clock timings, keyed by seed then tag."""
+    """Every logged scalar except wall-clock timings, keyed by seed then tag.
+
+    Includes the dataset/* scalars, which live in each seed's dataset/ subdir.
+    """
     out = {}
     for seed_dir in sorted(log_dir.glob("seed_*")):
-        acc = EventAccumulator(str(seed_dir), size_guidance={"scalars": 0})
-        acc.Reload()
-        out[seed_dir.name] = {
-            tag: [[e.step, e.value] for e in acc.Scalars(tag)]
-            for tag in acc.Tags()["scalars"]
-            if not tag.startswith("time/")
-        }
+        out[seed_dir.name] = {}
+        for d in (seed_dir, seed_dir / "dataset"):
+            if not d.is_dir():
+                continue
+            acc = EventAccumulator(str(d), size_guidance={"scalars": 0})
+            acc.Reload()
+            out[seed_dir.name] |= {
+                tag: [[e.step, e.value] for e in acc.Scalars(tag)]
+                for tag in acc.Tags()["scalars"]
+                if not tag.startswith("time/")
+            }
     return out
 
 

@@ -1,3 +1,4 @@
+import os
 import time
 
 import numpy as np
@@ -22,7 +23,13 @@ def _coerce_hparam(value):
 
 class ExperimentLogger:
     def __init__(self, log_dir: str, discrete_obs: bool = False):
+        self._log_dir = log_dir
         self._writer = SummaryWriter(log_dir=log_dir)
+        # Per-transition dataset/* scalars (obs/action dims x every env step) go
+        # to their own event file in <log_dir>/dataset: they are ~99% of the
+        # bytes, and tfevents has no tag index, so reading eval/* from a shared
+        # file means decoding all of them.
+        self._dataset_writer: SummaryWriter | None = None
         self._hparams: dict[str, bool | str | float | int] = {}
         self._summary_metrics: dict[str, float] = {}
         self._discrete_obs = discrete_obs
@@ -37,9 +44,17 @@ class ExperimentLogger:
     def _track_summary_metric(self, key, value):
         self._summary_metrics[f"hparam/{key}"] = float(value)
 
-    def _log_time_series(self, tag, series, step):
+    def _log_time_series(self, tag, series, step, writer=None):
+        writer = writer or self._writer
         for t, value in enumerate(np.asarray(series)):
-            self._writer.add_scalar(tag, float(value), step + t)
+            writer.add_scalar(tag, float(value), step + t)
+
+    def _log_dataset_series(self, tag, series, step):
+        if self._dataset_writer is None:
+            self._dataset_writer = SummaryWriter(
+                log_dir=os.path.join(self._log_dir, "dataset")
+            )
+        self._log_time_series(tag, series, step, self._dataset_writer)
 
     def log_dataset(self, batch, start_step):
         obs = np.asarray(batch.obs)
@@ -47,7 +62,7 @@ class ExperimentLogger:
         rewards = np.asarray(batch.reward)
 
         if self._discrete_obs:
-            self._log_time_series("dataset/state", obs, start_step)
+            self._log_dataset_series("dataset/state", obs, start_step)
             is_new = np.zeros(len(obs), dtype=bool)
             is_new[np.unique(obs, return_index=True)[1]] = True
             is_new &= ~np.isin(obs, list(self._visited))
@@ -59,12 +74,12 @@ class ExperimentLogger:
             self._visited.update(obs.tolist())
         else:
             for i in range(obs.shape[1]):
-                self._log_time_series(f"dataset/obs_{i}", obs[:, i], start_step)
+                self._log_dataset_series(f"dataset/obs_{i}", obs[:, i], start_step)
         for i in range(actions.shape[1]):
-            self._log_time_series(f"dataset/action_{i}", actions[:, i], start_step)
-        self._log_time_series("dataset/reward", rewards, start_step)
-        self._log_time_series("dataset/terminated", batch.terminated, start_step)
-        self._log_time_series("dataset/truncated", batch.truncated, start_step)
+            self._log_dataset_series(f"dataset/action_{i}", actions[:, i], start_step)
+        self._log_dataset_series("dataset/reward", rewards, start_step)
+        self._log_dataset_series("dataset/terminated", batch.terminated, start_step)
+        self._log_dataset_series("dataset/truncated", batch.truncated, start_step)
 
     def log_loss_history(self, history, iteration, max_points: int = 10):
         num_epochs = next(iter(history.values())).shape[0]
@@ -161,6 +176,8 @@ class ExperimentLogger:
             metrics = self._summary_metrics or {"hparam/complete": 1.0}
             self._writer.add_hparams(self._hparams, metrics)
         self._writer.close()
+        if self._dataset_writer is not None:
+            self._dataset_writer.close()
 
 
 def log_validation(
