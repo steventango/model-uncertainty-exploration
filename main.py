@@ -16,6 +16,7 @@ import plotting
 import validation
 from agents import Experience, ModelBasedAgent, ModelFreeAgent
 from agents.mbpo import MBPOAgent
+from agents.tdmpc2 import TDMPC2Agent
 from batching import seed_slice, vsplit
 from config import Args, model_config_dict, ppo_config_dict
 from data import collate_rollout
@@ -489,8 +490,8 @@ def main(args: Args):
         discrete_obs=discrete_obs,
     )
 
-    if args.solver == "mbpo":
-        # SAC normalizes obs inside its networks with buffer statistics.
+    if args.solver in ("mbpo", "tdmpc2"):
+        # SAC / TD-MPC2 normalize obs inside their networks with buffer statistics.
         config["NORMALIZE_OBS"] = False
     hparams_extra = {}
     rnd_config = args.rnd if args.explore_bonus == "rnd" else None
@@ -525,17 +526,22 @@ def main(args: Args):
         args_flat = {
             k: v
             for k, v in dataclasses.asdict(args).items()
-            if k not in ("ppo", "model", "rnd", "sac", "model_eval")
+            if k not in ("ppo", "model", "rnd", "sac", "tdmpc2", "model_eval")
         }
         args_flat["model"] = args.model.name
         args_flat["seed"] = int(seeds[b])
         logger.log_hparams(
             args=args_flat,
-            **{args.solver: config},
+            **({args.solver: config} if args.solver != "tdmpc2" else {}),
             model=model_config,
             run=hparams_run,
             **({"rnd": dataclasses.asdict(rnd_config)} if rnd_config else {}),
             **({"sac": dataclasses.asdict(args.sac)} if args.solver == "mbpo" else {}),
+            **(
+                {"tdmpc2": dataclasses.asdict(args.tdmpc2)}
+                if args.solver == "tdmpc2"
+                else {}
+            ),
             **hparams_extra,
         )
         seed_dirs.append(seed_dir)
@@ -570,6 +576,37 @@ def main(args: Args):
             clip_obs_to_data=args.clip_obs_to_data,
             val_data=val_data,
             n_offline=0 if offline is None else offline.obs.shape[0],
+            env_name=args.env,
+            model_eval_cfg=args.model_eval,
+        )
+    elif args.solver == "tdmpc2":
+        agent = TDMPC2Agent(
+            model_name=args.model.name,
+            model_config=model_config,
+            model_dims=(in_features, obs_dim, out_features, act_dim),
+            predict_reward_terminated=predict_reward_terminated,
+            head=head,
+            cfg=args.tdmpc2,
+            env=env,
+            env_params=env_params,
+            model_env=ModelEnvironment(
+                env,
+                env_params,
+                prediction_mode=args.model_env_mode,
+                explore_bonus=args.explore_bonus,
+                oracle_reward_terminated=oracle_reward_terminated,
+                true_step=make_oracle_step(env, args.env)
+                if args.oracle_dynamics
+                else None,
+            ),
+            alpha=args.alpha,
+            beta=args.beta,
+            eval_beta=args.eval_beta,
+            loggers=loggers,
+            rollout_envs=rollout_config["NUM_ENVS"],
+            eval_envs=eval_config["NUM_ENVS"],
+            clip_obs_to_data=args.clip_obs_to_data,
+            val_data=val_data,
             env_name=args.env,
             model_eval_cfg=args.model_eval,
         )

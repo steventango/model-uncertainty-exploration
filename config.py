@@ -212,6 +212,65 @@ class RNDConfig:
     update_steps: int = 100
 
 
+@dataclass(frozen=True)
+class TDMPC2Config:
+    """TD-MPC2 planning (--solver tdmpc2): MPPI with a policy prior and a terminal Q.
+
+    ``latent``: plan in TD-MPC2's own implicit latent model (encoder, latent
+    dynamics, reward, termination) trained jointly with Q; otherwise plan in our
+    world model in observation space. Defaults: the TD-MPC2 hyperparameter table
+    (arXiv 2310.16828) and the official config.yaml (5M model), except gamma and
+    the seed steps, which match the repo's other solvers (see below).
+    """
+
+    latent: bool = False
+    # Planning (MPPI)
+    horizon: int = 3
+    iterations: int = 6
+    num_samples: int = 512
+    num_pi_trajs: int = 24
+    num_elites: int = 64
+    min_std: float = 0.05
+    max_std: float = 2.0
+    temperature: float = 0.5
+    # Policy prior
+    log_std_min: float = -10.0
+    log_std_max: float = 2.0
+    entropy_coef: float = 1e-4
+    # Q ensemble, discrete regression in symlog space
+    num_q: int = 5
+    dropout: float = 0.01
+    num_bins: int = 101
+    vmin: float = -10.0
+    vmax: float = 10.0
+    mlp_dim: int = 512
+    # Latent model (latent=True)
+    latent_dim: int = 512
+    enc_dim: int = 256
+    num_enc_layers: int = 2
+    simnorm_dim: int = 8
+    enc_lr_scale: float = 0.3
+    rho: float = 0.5  # temporal weight of the H-step losses
+    consistency_coef: float = 20.0
+    reward_coef: float = 0.1
+    termination_coef: float = 1.0
+    # Optimisation
+    lr: float = 3e-4
+    grad_clip_norm: float = 20.0
+    tau: float = 0.01  # EMA of the target Qs and of the policy loss's Q scale
+    value_coef: float = 0.1
+    batch_size: int = 256
+    updates_per_step: float = 1.0  # update-to-data ratio
+    # The paper sets gamma = clip((T/5 - 1) / (T/5), 0.95, 0.995) (0.995 for
+    # T = 1000) and max(5T, 1000) uniform-random seed steps followed by that
+    # many updates at once; here gamma matches SAC/MBPO/PPO and acting plans
+    # from the first step (seed_steps > 0 restores a uniform-random phase).
+    gamma: float = 0.99
+    seed_steps: int = 0
+    # Gradient steps of the jumpstart (offline) update; the model always trains.
+    offline_updates: int = 0
+
+
 ModelConfig = (
     Annotated[ENNConfig, tyro.conf.subcommand("enn", default=ENNConfig())]
     | Annotated[BLRConfig, tyro.conf.subcommand("blr")]
@@ -231,7 +290,7 @@ class Args:
     # Behaviour cloning weight in the eval policy's PPO loss (TD3+BC-style):
     # + eval_bc_coef * -log pi(a | s) over buffer (s, a). 0 disables.
     eval_bc_coef: float = 0.0
-    solver: Literal["ppo", "mbpo"] = "ppo"
+    solver: Literal["ppo", "mbpo", "tdmpc2"] = "ppo"
     model_free: bool = False
     model_env_mode: Literal["mean", "sample"] = "sample"
     explore_bonus: Literal["std", "eig", "rnd"] = "eig"
@@ -275,6 +334,7 @@ class Args:
     label: str = ""
     ppo: PPOConfig = field(default_factory=PPOConfig)
     sac: SACConfig = field(default_factory=SACConfig)
+    tdmpc2: TDMPC2Config = field(default_factory=TDMPC2Config)
     model_eval: ModelEvalConfig = field(default_factory=ModelEvalConfig)
     rnd: RNDConfig = field(default_factory=RNDConfig)
     model: ModelConfig = field(default_factory=ENNConfig)
@@ -297,6 +357,18 @@ class Args:
         ):
             raise ValueError(
                 "--solver mbpo needs an online model-based run without RND"
+            )
+        if self.solver == "tdmpc2" and (
+            self.model_free
+            or self.offline
+            or self.explore_bonus == "rnd"
+            or self.reset_source != "env"
+            or self.uncertainty_threshold is not None
+            or self.eval_bc_coef
+        ):
+            raise ValueError(
+                "--solver tdmpc2 needs an online model-based run without RND, "
+                "dataset resets, uncertainty truncation or eval BC"
             )
         if self.halt_reward is not None and self.uncertainty_threshold is None:
             raise ValueError("--halt-reward needs --uncertainty-threshold")

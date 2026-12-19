@@ -248,3 +248,64 @@ def test_offline(monkeypatch, tmp_path):
     )
     main.main(Args(offline=True, log_dir=str(tmp_path), ppo=TINY_PPO, model=TINY_ENN))
     _check_golden("offline", _check_outputs(tmp_path, model=True))
+
+
+@pytest.mark.parametrize("latent", [False, True])
+def test_tdmpc2_online(tmp_path, latent):
+    """TD-MPC2 planning in our model (explicit) or its own latent model: seed
+    steps, then Q/policy (and latent model) updates and MPPI."""
+    from config import TDMPC2Config
+
+    args = Args(
+        env="Pendulum-v1",
+        solver="tdmpc2",
+        num_seeds=2,
+        alpha=1.0,
+        beta=1.0,
+        max_steps=120,
+        steps_per_rollout=40,
+        eval_episodes=2,
+        clip_obs_to_data=True,
+        model=TINY_ENN,
+        tdmpc2=TDMPC2Config(
+            num_samples=16, num_elites=4, num_pi_trajs=2, iterations=2,
+            mlp_dim=16, num_q=2, batch_size=16, seed_steps=40,
+            latent=latent, latent_dim=16, enc_dim=16, simnorm_dim=4,
+        ),
+        log_dir=str(tmp_path),
+    )
+    main.main(args)
+    scalars = _all_scalars(tmp_path)
+    assert len(scalars) == 2
+    for seed, tags in scalars.items():
+        assert "eval/mean_return" in tags
+        assert "tdmpc2_explore/value_loss" in tags and "tdmpc2_eval/pi_loss" in tags
+        assert all(math.isfinite(v) for points in tags.values() for _, v in points)
+        ckpt = tmp_path / seed / "checkpoint"
+        for name in ("tdmpc2_explore", "tdmpc2_eval"):
+            assert (ckpt / name / "pi").is_dir() and (ckpt / name / "qs").is_dir()
+        if latent:
+            assert "tdmpc2_eval/consistency_loss" in tags
+
+
+def test_tdmpc2_two_hot_round_trip():
+    from config import TDMPC2Config
+    from tdmpc2_solver import ExplicitTDMPC2
+
+    td = ExplicitTDMPC2(TDMPC2Config(mlp_dim=8), obs_dim=3, act_dim=1, gamma=0.99)
+    x = jnp.array([-500.0, -3.2, 0.0, 0.7, 40.0])
+    target = td.two_hot(x)
+    np.testing.assert_allclose(target.sum(-1), 1.0, rtol=1e-6)
+    # Expectation of the two-hot target over the symlog bins inverts exactly.
+    np.testing.assert_allclose(td.symexp_mean(target), x, rtol=1e-4, atol=1e-5)
+
+
+def test_tdmpc2_sequence_starts():
+    from agents.tdmpc2 import sequence_starts
+
+    term = jnp.array([0, 0, 1, 0, 0, 0, 0, 0], bool)
+    trunc = jnp.array([0, 0, 0, 0, 0, 1, 0, 0], bool)
+    starts, n = sequence_starts(term, trunc, size=7, horizon=3)
+    # 0: rows 0-2 (ends at 2, the last); 1: crosses the end at 2; 3: rows 3-5;
+    # 4: crosses the end at 5; 6: past size.
+    assert int(n) == 2 and starts[:2].tolist() == [0, 3]

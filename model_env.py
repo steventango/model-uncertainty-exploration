@@ -253,7 +253,10 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         state: ModelEnvState,
         action: float | jax.Array,
         params: ModelEnvParams,
+        bonus: bool = True,
     ) -> tuple[jax.Array, ModelEnvState, jax.Array, jax.Array, dict[Any, Any]]:
+        """``bonus`` (static) False skips the uncertainty bonus (taken as 0): for
+        callers whose beta is known to be 0."""
         model = params.model
         x = model.single_input(state.obs, action)
         mean = self.prediction_mode == "mean"
@@ -278,7 +281,8 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         # (logarithmic in variance). Consequently --beta is not directly
         # comparable across the two bonus types and must be retuned when
         # switching between them.
-        if self.explore_bonus != "rnd":
+        r_intrinsic = jnp.zeros(())
+        if bonus and self.explore_bonus != "rnd":
             dims = getattr(self, "bonus_dims", ())
             if dims:  # only these next-state dims (e.g. HalfCheetah x-velocity: 8)
                 r_intrinsic = model.uncertainty(
@@ -294,7 +298,7 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
             # Keep imagined states inside the observed data range: sampled
             # models extrapolate unboundedly off-data and feed it back as input.
             obs = jnp.clip(obs, params.obs_low, params.obs_high)
-        if self.explore_bonus == "rnd":
+        if bonus and self.explore_bonus == "rnd":
             # Novelty of the predicted next observation.
             r_intrinsic = params.rnd(obs)
         if self.true_sim:
