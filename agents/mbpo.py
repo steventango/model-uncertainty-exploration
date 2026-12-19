@@ -135,7 +135,8 @@ class MBPOAgent:
             * sac_config.model_retain_steps
         )
         self._train_model = make_batched_train_model(
-            model_name, model_config["UPDATE_STEPS"], model_config["MINIBATCH_SIZE"]
+            model_name, model_config["UPDATE_STEPS"], model_config["MINIBATCH_SIZE"],
+            **({"config": model_config} if model_name == "pe" else {}),
         )
         self._val_metrics = validation.make_batched_validation_metrics()
         self._train_sac = {}  # jitted per (number of chunks, train_actor)
@@ -413,18 +414,25 @@ class MBPOAgent:
                     b.action[:, sl], b.info["final_observation"][:, sl], val_keys[0], step,
                 )
             t_eval += time.perf_counter() - t0
-        t0 = time.perf_counter()
-        history = self._train_model(
-            agent_state.models,
-            agent_state.model_train_state,
-            experience.buffer,
-            size,
-            agent_state.rngs,
+        n_new = 0 if experience.latest is None else experience.latest.obs.shape[1] * experience.latest.obs.shape[2]
+        f = cfg.model_train_freq
+        # first online update, then every f env steps (and always offline)
+        train_due = not f or experience.latest is None or self._env_steps == 0 or (
+            (self._env_steps + n_new) // f > self._env_steps // f
         )
-        jax.block_until_ready(history)
-        log_time(self.loggers, "time/model_train_s", t0, step)
-        for b, logger in enumerate(self.loggers):
-            logger.log_loss_history(seed_slice(history, b), experience.rollout)
+        if train_due:
+            t0 = time.perf_counter()
+            history = self._train_model(
+                agent_state.models,
+                agent_state.model_train_state,
+                experience.buffer,
+                size,
+                agent_state.rngs,
+            )
+            jax.block_until_ready(history)
+            log_time(self.loggers, "time/model_train_s", t0, step)
+            for b, logger in enumerate(self.loggers):
+                logger.log_loss_history(seed_slice(history, b), experience.rollout)
         if self.val_data is not None:
             log_validation(
                 self.loggers,
@@ -573,11 +581,12 @@ class MBPOAgent:
             sac_key, alpha_div, beta_mul,
         )
         jax.block_until_ready(metrics)
-        log_time(self.loggers, "time/sac_train_s", t0, step)
-        for b, logger in enumerate(self.loggers):
-            for name, c in (("explore", self.EXPLORE), ("eval", self.EVAL)):
-                for k, v in metrics.items():
-                    logger.log_scalar(f"sac_{name}/{k}", float(v[b, c]), step)
+        if train_due:  # per-step updates (model_train_freq): log at model retrains only
+            log_time(self.loggers, "time/sac_train_s", t0, step)
+            for b, logger in enumerate(self.loggers):
+                for name, c in (("explore", self.EXPLORE), ("eval", self.EVAL)):
+                    for k, v in metrics.items():
+                        logger.log_scalar(f"sac_{name}/{k}", float(v[b, c]), step)
         if cfg.log_pose and online:
             self._log_flip_value(sac_state, experience.latest, sac_key[0], step)
         new_state = agent_state._replace(sac=sac_state, model_buffer=mbuf)

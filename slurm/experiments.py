@@ -1023,6 +1023,35 @@ eigsuff_mbpo_faithful_walker = dataclasses.replace(
     description="MBPO faithfulness, Walker2d 100k: divergence fixes x true/learned x k x single/dual learner",
 )
 
+# Official MBPO interleaving: 1 real step, then 400 one-step model rollouts and 20 SAC
+# updates, the model retrained every 250 steps (block mode does all 250 steps' worth at once).
+_STEP = {"steps_per_rollout": 1, "sac.rollout_freq": 1, "sac.model_train_freq": 250}
+# Epinet elites: 7 index draws ranked on held-out rows, rollouts sample among the best 5.
+_E7 = {"model.elite_samples": 7, "model.num_elites": 5}
+
+
+def _faith_pe(label, **kv):
+    """MBPO's probabilistic ensemble (model:pe, official defaults) in place of the ENN."""
+    cfg = _faith(label, **kv)
+    ov = tuple((k, v) for k, v in cfg.overrides if not k.startswith("model."))
+    return dataclasses.replace(cfg, model="pe", overrides=ov)
+
+
+eigsuff_mbpo_faithful2_walker = dataclasses.replace(
+    eigsuff_mbpo_faithful_walker,
+    name="eigsuff_mbpo_faithful2_walker",
+    configs=(
+        _faith("mbpoF_true_k1_step", true=True, **_STEP),
+        _faith("mbpoF_R_k1_step", **_STEP),
+        _faith_pe("mbpoF_R_k1_pe"),
+        _faith_pe("mbpoF_R_k1_pe_step", **_STEP),
+        _faith("mbpoF_R_k1_e7", **_E7),
+        _faith("mbpoF_R_k1_e7_step", **_E7, **_STEP),
+    ),
+    description="MBPO faithfulness 2, Walker2d 100k: per-step interleaving x model "
+    "(ENN, MBPO's 7/5 probabilistic ensemble, epinet with 7 samples / 5 elites)",
+)
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -1106,5 +1135,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_matrix_extra_pendulum,
         eigsuff_matrix_extra_walker,
         eigsuff_mbpo_faithful_walker,
+        eigsuff_mbpo_faithful2_walker,
     )
 }

@@ -41,6 +41,8 @@ class ENNModel(WorldModel):
         beta_nll: float,
         rngs: nnx.Rngs,
         logvar_bounds: bool = False,
+        elite_samples: int = 0,
+        num_elites: int = 5,
     ):
         super().__init__(
             in_features=in_features,
@@ -64,6 +66,9 @@ class ENNModel(WorldModel):
         self.weight_decay = weight_decay
         self.label_smoothing = label_smoothing
         self.bootstrap_key = nnx.Variable(rngs.bootstrap())
+        self.elite_samples = elite_samples
+        if elite_samples:
+            self.elite_z = nnx.Variable(jnp.zeros((num_elites, enn.index_dim)))
 
     @property
     def index_dim(self):
@@ -74,6 +79,9 @@ class ENNModel(WorldModel):
         return self.enn(x, index)[1]
 
     def sample_index(self, key, num_samples: int):
+        if self.elite_samples:  # one of the held-out-best indices (MBPO elites)
+            z = self.elite_z[...]
+            return z[jax.random.randint(key, (num_samples,), 0, z.shape[0])]
         return jax.random.normal(key, (num_samples, self.index_dim))
 
     def predict_mean(self, x):
@@ -330,9 +338,23 @@ def _train_model(
     decay = model.l2 / pointer if model.weight_decay is None else model.weight_decay
     optimizer.opt_state.hyperparams["l2"][...] = decay
 
+    if model.elite_samples:  # hold out min(20%, 5000) random rows for elite ranking
+        N = dataset.obs.shape[0]
+        HM = min(5000, N)
+        n = jnp.asarray(pointer)
+        H = jnp.minimum((n * 0.2).astype(jnp.int32), HM)
+        perm = jnp.argsort(jnp.where(jnp.arange(N) < n, jax.random.uniform(rngs(), (N,)), 2.0))
+
+        def draw(key):
+            return perm[H + jax.random.randint(key, (minibatch_size,), 0, jnp.maximum(n - H, 1))]
+    else:
+
+        def draw(key):
+            return jax.random.randint(key, (minibatch_size,), 0, pointer)
+
     def train_step_fn(train_state, _):
         model, optimizer, metrics, rngs = train_state
-        indices = jax.random.randint(rngs(), (minibatch_size,), 0, pointer)
+        indices = draw(rngs())
         minibatch = jax.tree_util.tree_map(
             lambda x: jnp.take(x, indices, axis=0), dataset
         )
@@ -342,6 +364,17 @@ def _train_model(
 
     train_state = (model, optimizer, metrics, rngs)
     _, history = nnx.scan(train_step_fn, length=update_steps)(train_state, None)
+    if model.elite_samples:
+        hold = perm[:HM]
+        w = (jnp.arange(HM) < H).astype(jnp.float32)
+        x = model.normalize_input(model.build_input(dataset.obs[hold], dataset.action[hold]))
+        y = model.normalize_delta_obs(dataset.info["final_observation"][hold] - dataset.obs[hold])
+        z = jax.random.normal(rngs(), (model.elite_samples, model.index_dim))
+        pred = model.batch_predict_samples(x, z)[..., : model.obs_dim]  # (K, H, obs)
+        mse = (((pred - y[None]) ** 2).mean(-1) * w).sum(-1) / jnp.maximum(w.sum(), 1.0)
+        k = model.elite_z[...].shape[0]
+        model.elite_z[...] = z[jnp.argsort(mse)[:k]]
+        history = {**history, "elite_mse": jnp.broadcast_to(jnp.sort(mse)[:k].mean(), (update_steps,))}
     return history
 
 
@@ -395,6 +428,8 @@ def _make_batched_model(
             min_scale=model_config["MIN_SCALE"],
             beta_nll=model_config["BETA_NLL"],
             logvar_bounds=model_config.get("LOGVAR_BOUNDS", False),
+            elite_samples=model_config.get("ELITE_SAMPLES", 0),
+            num_elites=model_config.get("NUM_ELITES", 5),
             bootstrap=model_config["BOOTSTRAP"],
             bootstrap_noise=model_config["BOOTSTRAP_NOISE"],
             l2=model_config["L2"],

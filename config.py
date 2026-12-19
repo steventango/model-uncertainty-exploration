@@ -48,7 +48,32 @@ class ENNConfig:
     beta_nll: float = 0.5
     bootstrap: Literal["none", "bernoulli", "gaussian"] = "none"
     bootstrap_noise: float = 1.0
+    # >0: MBPO-style elites for the epinet. Each retrain holds out min(20%, 5000)
+    # random rows, then draws elite_samples indices z and keeps the num_elites with
+    # the lowest held-out delta-obs MSE; sample_index draws only among those.
+    elite_samples: int = 0
+    num_elites: int = 5
     epinet: EpinetConfig = field(default_factory=EpinetConfig)
+
+
+@dataclass(frozen=True)
+class PEConfig:
+    """MBPO's probabilistic ensemble (models/pe.py), jannerm/mbpo defaults."""
+
+    name: ClassVar[str] = "pe"
+    num_nets: int = 7
+    num_elites: int = 5
+    hidden_dim: int = 200
+    num_layers: int = 4
+    lr: float = 1e-3
+    weight_decays: tuple[float, ...] = (2.5e-5, 5e-5, 7.5e-5, 7.5e-5, 1e-4)
+    batch_size: int = 256
+    holdout_ratio: float = 0.2
+    max_holdout: int = 5000
+    max_epochs_since_update: int = 5
+    max_epochs: int = 1000  # official: none (early stopping only)
+    head: str = "gaussian"
+    update_steps: int = 0  # unused (early stopping)
 
 
 @dataclass(frozen=True)
@@ -199,6 +224,11 @@ class SACConfig:
     random_steps: int = 0
     # Normalise SAC's obs by the real buffer's mean/std (official MBPO: off).
     normalize_obs: bool = True
+    # >0: retrain the model only every this many online env steps, not every
+    # update. With --steps-per-rollout 1 and --sac.rollout-freq 1 this is official
+    # MBPO's per-step interleaving: 1 real step, M*k model steps, G SAC updates,
+    # the model retrained every 250 steps (SAC metrics are logged then too).
+    model_train_freq: int = 0
 
 
 @dataclass(frozen=True)
@@ -215,6 +245,7 @@ class RNDConfig:
 ModelConfig = (
     Annotated[ENNConfig, tyro.conf.subcommand("enn", default=ENNConfig())]
     | Annotated[BLRConfig, tyro.conf.subcommand("blr")]
+    | Annotated[PEConfig, tyro.conf.subcommand("pe")]
 )
 
 
@@ -336,7 +367,7 @@ def candidate_configs(m):
 
 
 def model_config_dict(
-    m: ENNConfig | BLRConfig,
+    m: ENNConfig | BLRConfig | PEConfig,
     *,
     max_data: int,
     minibatch_size: int,
