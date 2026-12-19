@@ -982,6 +982,47 @@ eigsuff_matrix_extra_walker = dataclasses.replace(
     + _matrix_dual_arms("D4RL-Walker2d"),
 )
 
+# MBPO faithfulness on Walker, 100k real steps. F = the critic-divergence fixes
+# (official MBPO: no SAC obs normalisation, 5000 uniform-random steps, target
+# entropy -3); single = the evaluated learner acts (official: one learner).
+# Rollout length k at a fixed number of simulated transitions (M * k = 400 per
+# real step). Diagnostics thinned for speed.
+_FAITH_STEPS = 100_000
+_F = {"sac.normalize_obs": False, "sac.random_steps": 5000, "sac.target_entropy": -3.0,
+      "diag_every": 10_000, "probe_every": 0, "model_eval.every": 10_000}
+_SINGLE = {"sac.explore_every": 1_000_000}
+
+
+def _faith(label, reward="R", true=False, single=True, k=1, **kv):
+    kv = {**_F, **(_SINGLE if single else {}), **kv}
+    if k != 1:
+        kv.update({"sac.rollout_length": k, "sac.rollouts_per_step": 400 // k})
+    if true:
+        kv["oracle_dynamics"] = True
+    return _matrix_mbpo("D4RL-Walker2d", reward, None, label, steps=_FAITH_STEPS, **kv)
+
+
+eigsuff_mbpo_faithful_walker = dataclasses.replace(
+    eigsuff_matrix_walker,
+    name="eigsuff_mbpo_faithful_walker",
+    configs=(
+        _faith("mbpoF_true_k1", true=True),
+        _faith("mbpoF_true_k5", true=True, k=5),
+        _faith("mbpoF_true_k20", true=True, k=20),
+        _faith("mbpoF_true_k1_dual", true=True, single=False),
+        _faith("mbpoF_R_k1"),
+        _faith("mbpoF_R_k5", k=5),
+        _faith("mbpoF_REIG_k1_dual", reward="REIG", single=False),
+        dataclasses.replace(
+            _matrix_sac("D4RL-Walker2d", "sac_real_100k"),
+            overrides=_with(_matrix_sac("D4RL-Walker2d", "x").overrides,
+                            online_steps=_FAITH_STEPS),
+        ),
+    ),
+    time_limit="12:00:00",
+    description="MBPO faithfulness, Walker2d 100k: divergence fixes x true/learned x k x single/dual learner",
+)
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -1064,5 +1105,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_matrix_eigonly_walker,
         eigsuff_matrix_extra_pendulum,
         eigsuff_matrix_extra_walker,
+        eigsuff_mbpo_faithful_walker,
     )
 }
