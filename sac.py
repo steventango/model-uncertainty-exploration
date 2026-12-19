@@ -131,12 +131,17 @@ class SACPolicy(nnx.Module):
     ``deterministic`` acts with squash(mean), as SAC is usually evaluated.
     """
 
-    def __init__(self, actor: SACActor, deterministic: bool):
+    def __init__(self, actor: SACActor, deterministic: bool, uniform: bool = False):
         self.actor = actor
         self.deterministic = deterministic
+        self.uniform = uniform  # uniform-random actions over the actor's bounds
 
     def __call__(self, obs):
         pi, mu = self.actor.dist(obs)
+        if self.uniform:
+            sq = self.actor._squash()
+            lo, hi = sq.forward(-jnp.ones_like(mu)), sq.forward(jnp.ones_like(mu))
+            pi = distrax.Independent(distrax.Uniform(lo, hi), 1)
         if self.deterministic:
             pi = distrax.Independent(
                 distrax.Deterministic(self.actor._squash().forward(mu)), 1

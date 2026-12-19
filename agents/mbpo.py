@@ -140,6 +140,7 @@ class MBPOAgent:
         self._val_metrics = validation.make_batched_validation_metrics()
         self._train_sac = {}  # jitted per (number of chunks, train_actor)
         self._online_updates = 0
+        self._env_steps = 0  # online real-env steps seen by update()
         self._soft_reset_k = 0
 
     # --- state -----------------------------------------------------------
@@ -186,6 +187,9 @@ class MBPOAgent:
         sampling its actions, collects all but one episode in explore_every."""
         cfg = self.cfg
         episode = self._online_updates // cfg.explore_block
+        if self._env_steps < cfg.random_steps:  # official MBPO initial exploration
+            actor = jax.tree.map(lambda x: x[:, self.EXPLORE], agent_state.sac.actor)
+            return (SACPolicy(self.sac.actor(actor), False, uniform=True), None, None, None)
         if cfg.explore_every > 1 and episode % cfg.explore_every:
             actor = jax.tree.map(lambda x: x[:, self.EVAL], agent_state.sac.actor)
             return (SACPolicy(self.sac.actor(actor), False), None, None, None)
@@ -454,11 +458,18 @@ class MBPOAgent:
                     logger.log_scalar("time/model_eval_s", t_eval, step)
         if experience.latest is None and self.sac_lo:
             return agent_state  # model-only jumpstart: SAC waits for online data
+        if experience.latest is not None:
+            obs_l = experience.latest.obs
+            self._env_steps += obs_l.shape[1] * obs_l.shape[2]
+            if self._env_steps < cfg.random_steps:
+                return agent_state  # official MBPO: no SAC before the random phase ends
         buffer = experience.buffer
         lo = jnp.asarray(self.sac_lo)
         mean, std = jax.vmap(_masked_mean_std, in_axes=(0, None, None))(
             buffer.obs, lo, size
         )
+        if not cfg.normalize_obs:
+            mean, std = jnp.zeros_like(mean), jnp.ones_like(std)
         sac_state = agent_state.sac
         if cfg.explore_reset and experience.latest is not None:
             # Fresh explore learner each online round: EIG is non-stationary,

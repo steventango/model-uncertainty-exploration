@@ -194,6 +194,11 @@ class SACConfig:
     # as a fraction of the reward the agent already earns (near 0 early).
     beta_reward_scale: bool = False
     deterministic_eval: bool = True
+    # Official MBPO: n_initial_exploration_steps uniform-random real steps (5000)
+    # before any SAC training. 0: SAC acts and trains from the first step.
+    random_steps: int = 0
+    # Normalise SAC's obs by the real buffer's mean/std (official MBPO: off).
+    normalize_obs: bool = True
 
 
 @dataclass(frozen=True)
