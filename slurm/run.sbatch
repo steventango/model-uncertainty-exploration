@@ -38,6 +38,8 @@ if [[ -e /dev/kfd ]]; then
     # silently running on the CPU.
     uv sync --frozen --directory "$workdir" --no-group cuda --group rocm
     export JAX_PLATFORMS=rocm
+    # MI300A's GPU memory is the node's RAM: grabbing 90% of it up front starves the other jobs.
+    export XLA_PYTHON_CLIENT_PREALLOCATE=false
 else
     uv sync --frozen --directory "$workdir"
 fi
