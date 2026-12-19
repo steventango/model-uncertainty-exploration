@@ -1117,6 +1117,34 @@ eigsuff_tdmpc2_walker = Experiment(
     description="TD-MPC2 explicit/latent x R/R+EIG/EIG, Walker2d 100k, eval every 2500",
 )
 
+def _tdmpc2_utd_arms():
+    """R arms of eigsuff_tdmpc2_walker at more TD-MPC2 updates per real step.
+
+    MBPO-faithful takes G=20 SAC steps per real step; TD-MPC2 defaults to 1.
+    """
+    base = {r.label: r for r in _tdmpc2_arms("D4RL-Walker2d", 100_000)}
+    return tuple(
+        dataclasses.replace(
+            base[f"tdmpc2_{tag}_R_scratch"],
+            label=f"tdmpc2_{tag}_R_utd{utd}",
+            overrides=_with(base[f"tdmpc2_{tag}_R_scratch"].overrides,
+                            **{"tdmpc2.updates_per_step": float(utd)}),
+        )
+        for tag in ("explicit", "latent")
+        for utd in (5, 20)
+    )
+
+
+# Learner time per 250 real steps, 2 seeds, local 4090, at 20 updates per step:
+# explicit 5.7 s, latent 33.7 s (+3.7 h over 100k) -> 12h tier.
+eigsuff_tdmpc2_walker_utd = dataclasses.replace(
+    eigsuff_tdmpc2_walker,
+    name="eigsuff_tdmpc2_walker_utd",
+    configs=_tdmpc2_utd_arms(),
+    time_limit="12:00:00",
+    description="TD-MPC2 Walker2d 100k, R, explicit/latent x 5/20 updates per real step",
+)
+
 EXPERIMENTS: dict[str, Experiment] = {
     exp.name: exp
     for exp in (
@@ -1164,5 +1192,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_mbpo_faithful_walker,
         eigsuff_tdmpc2_pendulum,
         eigsuff_tdmpc2_walker,
+        eigsuff_tdmpc2_walker_utd,
     )
 }
