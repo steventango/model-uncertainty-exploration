@@ -2,6 +2,7 @@ import os
 from typing import Any, ClassVar, NamedTuple, Protocol
 
 import jax
+import numpy as np
 import orbax.checkpoint as ocp
 from flax import nnx
 from gymnax.environments import environment
@@ -65,6 +66,23 @@ def make_batched_policy(
     return build(keys)
 
 
+def _to_host(state: Any) -> Any:
+    """Copy `state` to host memory one array at a time.
+
+    Orbax copies every array asynchronously at once, which hangs on ROCm (Nibi's MI300A)
+    in about half of the runs.
+    """
+
+    def to_host(x: Any) -> Any:
+        if isinstance(x, jax.Array) and jax.dtypes.issubdtype(
+            x.dtype, jax.dtypes.prng_key
+        ):
+            return x  # Orbax saves typed PRNG keys itself; np.asarray rejects them.
+        return np.asarray(x)
+
+    return jax.tree.map(to_host, state)
+
+
 def save_checkpoint(
     seed_dir: str,
     models: WorldModel | None,
@@ -79,7 +97,7 @@ def save_checkpoint(
     if models is not None:
         _, model_state = nnx.split(unstack_train_state(models, seed_idx))
         checkpointer.save(
-            os.path.join(abs_seed_dir, "checkpoint", "model"), model_state
+            os.path.join(abs_seed_dir, "checkpoint", "model"), _to_host(model_state)
         )
 
     for tag, batched_ts in [
@@ -90,7 +108,7 @@ def save_checkpoint(
         _, network_state = nnx.split(network)
         _, obs_norm_state = nnx.split(normalize_vec_obs)
         base = os.path.join(abs_seed_dir, "checkpoint", tag)
-        checkpointer.save(os.path.join(base, "network"), network_state)
-        checkpointer.save(os.path.join(base, "obs_norm"), obs_norm_state)
+        checkpointer.save(os.path.join(base, "network"), _to_host(network_state))
+        checkpointer.save(os.path.join(base, "obs_norm"), _to_host(obs_norm_state))
 
     checkpointer.wait_until_finished()
