@@ -11,7 +11,7 @@ dependencies = [
     "gpjax",
     "gymnasium[classic-control]>=1.2.3",
     "gymnax>=1.0.1",
-    "jax[cuda12]>=0.10.0",
+    "jax>=0.12.1",
     "h5py>=3.0",
     "minari>=0.5.3",
     "optax>=0.2.0",
@@ -26,10 +26,41 @@ dependencies = [
     "brax>=0.14.2",
 ]
 
+[tool.uv]
+# CUDA by default; AMD nodes (Nibi's MI300A) sync with `--no-group cuda --group rocm`.
+default-groups = ["dev", "cuda"]
+conflicts = [[{ group = "cuda" }, { group = "rocm" }]]
+# GPJax pins jax<0.11, but MI300A needs jax>=0.12.1. Nothing on main imports GPJax yet;
+# check the GP model (PR #79) on this jax before relying on it.
+override-dependencies = ["jax>=0.12.1", "jaxlib>=0.12.1"]
+
 [tool.uv.sources]
 gpjax = { git = "https://github.com/thomaspinder/GPJax.git" }
+rocm = { index = "amd-rocm" }
+rocm-sdk-core = { index = "amd-rocm" }
+rocm-sdk-libraries = { index = "amd-rocm" }
+rocm-sdk-device-gfx942 = { index = "amd-rocm" }
+
+# JAX's bundled ROCm libraries are not on PyPI.
+[[tool.uv.index]]
+name = "amd-rocm"
+url = "https://repo.amd.com/rocm/whl-multi-arch/"
+explicit = true
 
 [dependency-groups]
+# What jax[cuda12] / jax[rocm7-device-gfx942] install, spelled out because the jax override
+# in [tool.uv] drops extras. Keep the versions equal to jax's.
+cuda = ["jax-cuda12-plugin[with-cuda]==0.12.1.*"]
+# MI300A (gfx942), with ROCm itself bundled: the clusters' ROCm modules are too old for JAX.
+# The rocm* packages are listed so [tool.uv.sources], which only covers direct dependencies,
+# can take them from AMD's index.
+rocm = [
+    "jax-rocm7-plugin[device-gfx942,with-rocm]==0.12.1.* ; sys_platform == 'linux'",
+    "rocm[device-gfx942,libraries]>=7.14,<8 ; sys_platform == 'linux'",
+    "rocm-sdk-core ; sys_platform == 'linux'",
+    "rocm-sdk-libraries ; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx942 ; sys_platform == 'linux'",
+]
 dev = [
     "cluster-uv>=0.1.10",
     "pytest>=8.0",
@@ -108,6 +139,9 @@ env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
 sbatch_args = [
     { account = "def-amw8", gpus = "h100:1", mem-per-cpu = "32G" },
     { account = "def-whitem", gpus = "h100:1", mem-per-cpu = "32G" },
+    # AMD MI300A nodes; slurm/run.sbatch switches JAX to ROCm on them.
+    { account = "def-amw8", gpus = "mi300a:1", mem-per-cpu = "32G" },
+    { account = "def-whitem", gpus = "mi300a:1", mem-per-cpu = "32G" },
 ]
 
 [tool.cluv.clusters.trillium]
