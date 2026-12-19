@@ -1061,6 +1061,60 @@ small_experiment = Experiment(
     ),
 )
 
+
+# TD-MPC2 (--solver tdmpc2, arXiv 2310.16828): MPPI with a policy prior and a
+# terminal Q, planning in our world model ("explicit") or in TD-MPC2's own latent
+# model ("latent"), x reward R / R+EIG / EIG for the acting learner (the
+# evaluated learner always plans on R). gamma 0.99 and no uniform-random seed
+# phase, as the other solvers. Same eval protocol as the model-vs-planner matrix.
+_TDMPC2_ROLLOUT = {"Pendulum-v1": 200, "D4RL-Walker2d": 250}
+# A 10-episode eval plans every step (~70 GFLOP per latent decision): Walker
+# evaluates every 2500 steps so a 2-seed task fits the 3h tier.
+_TDMPC2_EVAL = {"Pendulum-v1": 1000, "D4RL-Walker2d": 2500}
+
+
+def _tdmpc2_arms(env, steps):
+    runs = []
+    for latent in (False, True):
+        for reward in EIG_REWARDS:
+            cfg = _eig_run("tdmpc2", env, reward, None, steps)
+            ov = _with(
+                cfg.overrides,
+                solver="tdmpc2",
+                eval_every=_TDMPC2_EVAL[env],
+                steps_per_rollout=_TDMPC2_ROLLOUT[env],
+                **{"tdmpc2.latent": latent, "model_eval.every": steps // 10},
+            )
+            tag = "latent" if latent else "explicit"
+            runs.append(dataclasses.replace(
+                cfg, label=f"tdmpc2_{tag}_{reward}_scratch", overrides=ov
+            ))
+    return tuple(runs)
+
+
+eigsuff_tdmpc2_pendulum = Experiment(
+    name="eigsuff_tdmpc2_pendulum",
+    configs=_tdmpc2_arms("Pendulum-v1", _MATRIX_STEPS),
+    num_seeds=10,
+    seed_shards=3,
+    time_limit="3:00:00",
+    memory_gb=32,
+    vram_gb=10,
+    pack=False,  # planning saturates the GPU: packing only slows each task
+    description="TD-MPC2 explicit/latent x R/R+EIG/EIG, Pendulum 20k (matrix protocol)",
+)
+eigsuff_tdmpc2_walker = Experiment(
+    name="eigsuff_tdmpc2_walker",
+    configs=_tdmpc2_arms("D4RL-Walker2d", 100_000),
+    num_seeds=2,
+    seed_shards=5,
+    time_limit="3:00:00",
+    memory_gb=32,
+    vram_gb=20,
+    pack=False,
+    description="TD-MPC2 explicit/latent x R/R+EIG/EIG, Walker2d 100k, eval every 2500",
+)
+
 EXPERIMENTS: dict[str, Experiment] = {
     exp.name: exp
     for exp in (
@@ -1106,5 +1160,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_matrix_extra_pendulum,
         eigsuff_matrix_extra_walker,
         eigsuff_mbpo_faithful_walker,
+        eigsuff_tdmpc2_pendulum,
+        eigsuff_tdmpc2_walker,
     )
 }
