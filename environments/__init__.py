@@ -167,7 +167,9 @@ class Walker2dBraxWrapper(BraxStateReconstructionWrapper):
         angle = next_obs[1]  # q[rooty]
         is_healthy = (z > 0.8) & (z < 2.0) & (angle > -1.0) & (angle < 1.0)
         terminated = ~is_healthy
-        x_vel = next_obs[8]  # qd[rootx]
+        # (x_after - x_before) / dt ~ the mean of the endpoint velocities qd[rootx]
+        # (error std 0.01 vs 0.08 for next_obs[8] alone, on walker2d expert-v2)
+        x_vel = 0.5 * (obs[8] + next_obs[8])
         reward = x_vel + 1.0 - 1e-3 * jnp.sum(jnp.square(action))
         return reward, terminated
 

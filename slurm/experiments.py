@@ -1052,6 +1052,27 @@ eigsuff_mbpo_faithful2_walker = dataclasses.replace(
     "(ENN, MBPO's 7/5 probabilistic ensemble, epinet with 7 samples / 5 elites)",
 )
 
+# Faithfulness 3: every fix stacked. Code fixes since faithful2 (apply to any new run):
+# U[-1, 1] random phase (was tanh(+-1)), Walker obs-oracle reward from the mean of the
+# endpoint x-velocities, eval/episode_return (official first-episode eval). Here also:
+# no clipping of model next obs to the data range (official fake_env does none), and
+# 105k steps = the paper's 100k after its 5k initial exploration steps.
+_F3 = {"clip_obs_to_data": False, "max_steps": 105_000, "eval_first_episode": True}
+
+
+eigsuff_mbpo_faithful3_walker = dataclasses.replace(
+    eigsuff_mbpo_faithful_walker,
+    name="eigsuff_mbpo_faithful3_walker",
+    configs=(
+        _faith_pe("mbpoF3_pe_step", **_STEP, **_F3),
+        _faith_pe("mbpoF3_pe", **_F3),
+        _faith("mbpoF3_e7_step", **_E7, **_STEP, **_F3),
+        _faith("mbpoF3_true_k1_step", true=True, **_STEP, **_F3),
+    ),
+    description="MBPO faithfulness 3, Walker2d 105k: all fixes (per-step, PE or epinet "
+    "elites, no obs clip, U[-1,1] warm-up, 2-point reward oracle, first-episode eval)",
+)
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -1136,5 +1157,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_matrix_extra_walker,
         eigsuff_mbpo_faithful_walker,
         eigsuff_mbpo_faithful2_walker,
+        eigsuff_mbpo_faithful3_walker,
     )
 }

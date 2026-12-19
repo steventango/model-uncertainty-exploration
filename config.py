@@ -278,6 +278,10 @@ class Args:
     # Episodes per evaluation (run in parallel). Lower it for the D4RL envs,
     # whose physics runs on CPU (environments/d4rl_remote.py).
     eval_episodes: int = 100
+    # Also log eval/episode_return: each eval env's first episode from reset only
+    # (official MBPO/softlearning; eval/mean_return averages every episode completed
+    # in the window, over-weighting envs that fall early).
+    eval_first_episode: bool = False
     checkpoint_every: int | None = None
     uncertainty_threshold: float | None = None
     # MOReL-style HALT: crossing --uncertainty-threshold terminates the imagined

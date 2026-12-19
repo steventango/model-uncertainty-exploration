@@ -202,8 +202,13 @@ def log_eval(
     loggers, batched_eval, eval_policy_state, env_params, eval_keys, dataset_ptr
 ):
     mean_returns = batched_eval(eval_policy_state, eval_keys, env_params)
+    first = None
+    if isinstance(mean_returns, tuple):  # (completed-episode mean, first-episode mean)
+        mean_returns, first = mean_returns
     for b, logger in enumerate(loggers):
         logger.log_eval_return(dataset_ptr, mean_returns[b])
+        if first is not None:
+            logger.log_scalar("eval/episode_return", float(first[b]), int(dataset_ptr))
 
 
 def log_time(loggers, tag, t0, step):
