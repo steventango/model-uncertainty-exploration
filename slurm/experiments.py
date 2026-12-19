@@ -1099,7 +1099,9 @@ eigsuff_tdmpc2_pendulum = Experiment(
     seed_shards=3,
     time_limit="3:00:00",
     memory_gb=32,
-    vram_gb=10,
+    # A whole GPU: on MIG slices (rorqual 1g.10gb / 2g.20gb) the latent planner
+    # ran 4-30x too slow for the 3h tier (first submission, 2026-12-19).
+    vram_gb=80,
     pack=False,  # planning saturates the GPU: packing only slows each task
     description="TD-MPC2 explicit/latent x R/R+EIG/EIG, Pendulum 20k (matrix protocol)",
 )
@@ -1110,7 +1112,7 @@ eigsuff_tdmpc2_walker = Experiment(
     seed_shards=5,
     time_limit="3:00:00",
     memory_gb=32,
-    vram_gb=20,
+    vram_gb=80,
     pack=False,
     description="TD-MPC2 explicit/latent x R/R+EIG/EIG, Walker2d 100k, eval every 2500",
 )
