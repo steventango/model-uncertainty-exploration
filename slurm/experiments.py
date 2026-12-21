@@ -1145,6 +1145,39 @@ eigsuff_tdmpc2_walker_utd = dataclasses.replace(
     description="TD-MPC2 Walker2d 100k, R, explicit/latent x 5/20 updates per real step",
 )
 
+# PETS's planner (kchua/handful-of-trials: PLAN_HOR 30, CEM popsize 500, 50
+# elites, 5 iterations, 20 TS-inf particles, no value) over our ENN + oracle
+# reward/termination. ~0.1 s per planned step (Pendulum, 3 seeds, 4090).
+_PETS = {
+    "tdmpc2.planner": "cem", "tdmpc2.horizon": 30, "tdmpc2.num_samples": 500,
+    "tdmpc2.num_elites": 50, "tdmpc2.iterations": 5, "tdmpc2.num_pi_trajs": 0,
+    "tdmpc2.num_particles": 20,
+}
+
+
+def _pets_arms():
+    base = {r.label: r for r in _tdmpc2_arms("D4RL-Walker2d", 100_000)}
+    r = base["tdmpc2_explicit_R_scratch"]
+    return tuple(
+        dataclasses.replace(
+            r, label=label,
+            overrides=_with(r.overrides, eval_every=5000, eval_episodes=5,
+                            **_PETS, **{"tdmpc2.terminal_value": tv}),
+        )
+        for label, tv in (("pets_R", False), ("pets_q_R", True))
+    )
+
+
+eigsuff_pets_walker = dataclasses.replace(
+    eigsuff_tdmpc2_walker,
+    name="eigsuff_pets_walker",
+    configs=_pets_arms(),
+    num_seeds=1,
+    seed_shards=5,
+    time_limit="24:00:00",
+    description="PETS planner (CEM H30, 20 particles) with/without terminal Q, Walker2d 100k, R",
+)
+
 EXPERIMENTS: dict[str, Experiment] = {
     exp.name: exp
     for exp in (
@@ -1193,5 +1226,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_tdmpc2_pendulum,
         eigsuff_tdmpc2_walker,
         eigsuff_tdmpc2_walker_utd,
+        eigsuff_pets_walker,
     )
 }

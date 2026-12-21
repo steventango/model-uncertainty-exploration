@@ -476,6 +476,36 @@ def mppi(cfg, act_dim, prev_mean, key, pi_trajs, value):
     return a, mean, std, best[-1]
 
 
+def cem(cfg, act_dim, prev_mean, key, value):
+    """PETS's CEM (official handful-of-trials ``CEMOptimizer``): truncated-normal
+    samples inside [-1, 1], top-``num_elites`` refit smoothed by ``cem_alpha``.
+    Returns (first action of the final mean, final mean (H, A), final std, best
+    elite value)."""
+    H, K, A = cfg.horizon, cfg.num_samples, act_dim
+    mean = jnp.concatenate([prev_mean[1:], jnp.zeros((1, A))])
+    var = jnp.full((H, A), cfg.cem_init_std**2)
+
+    def iteration(carry, k):
+        mean, var = carry
+        k_s, k_v = jax.random.split(k)
+        # As the official code: shrink var so +-2 std stays inside the bounds.
+        var_c = jnp.minimum(jnp.minimum(((mean + 1.0) / 2) ** 2, ((1.0 - mean) / 2) ** 2), var)
+        r = jax.random.truncated_normal(k_s, -2.0, 2.0, (K, H, A))
+        acts = mean + jnp.sqrt(var_c) * r
+        v = jnp.nan_to_num(value(acts, k_v), nan=-jnp.inf)
+        elite_v, idx = jax.lax.top_k(v, cfg.num_elites)
+        elites = acts[idx]
+        new_mean, new_var = elites.mean(0), elites.var(0)
+        mean = cfg.cem_alpha * mean + (1 - cfg.cem_alpha) * new_mean
+        var = cfg.cem_alpha * var + (1 - cfg.cem_alpha) * new_var
+        return (mean, var), elite_v[0]
+
+    (mean, var), best = jax.lax.scan(
+        iteration, (mean, var), jax.random.split(key, cfg.iterations)
+    )
+    return mean[0], mean, jnp.sqrt(var), best[-1]
+
+
 class _PlannerBase:
     def __init__(self, cfg, learner, low, high):
         self.cfg, self.td = cfg, learner
@@ -494,8 +524,13 @@ class _PlannerBase:
         ``alpha``, ``beta``, ``explore`` are static."""
         k_plan, k_noise = jax.random.split(key)
         pi_trajs, value = self._rollouts(s, model, bounds, obs, k_plan, alpha, beta)
-        a, mean, std, best = mppi(self.cfg, self.td.act_dim, prev_mean, k_plan, pi_trajs, value)
-        if explore:
+        if self.cfg.planner == "cem":
+            a, mean, std, best = cem(self.cfg, self.td.act_dim, prev_mean, k_plan, value)
+        else:
+            a, mean, std, best = mppi(
+                self.cfg, self.td.act_dim, prev_mean, k_plan, pi_trajs, value
+            )
+        if explore and self.cfg.planner == "mppi":  # PETS acts on the plan itself
             a = a + std[0] * jax.random.normal(k_noise, a.shape)
         return self.to_env(jnp.clip(a, -1.0, 1.0)), mean, best
 
@@ -520,8 +555,13 @@ class ExplicitPlanner(_PlannerBase):
             mparams = mparams.replace(obs_low=bounds[0], obs_high=bounds[1])
         bonus = beta != 0.0  # skip computing u when its weight is 0
         k_z, k_dyn = jax.random.split(jax.random.fold_in(key, 1))
-        zs = jax.vmap(lambda k: model.sample_index(k, me.samples))(jax.random.split(k_z, K))
-        dyn_keys = jax.random.split(k_dyn, (K, H))
+        n = cfg.num_particles
+        zs = jax.vmap(lambda k: model.sample_index(k, me.samples))(
+            jax.random.split(k_z, K * n)
+        )
+        zs = jax.tree.map(lambda x: x.reshape(K, n, *x.shape[1:]), zs)
+        dyn_keys = jax.random.split(k_dyn, (K, n, H))
+        disc_rate = td.gamma if cfg.terminal_value else 1.0
 
         def start(z):
             return ModelEnvState(
@@ -550,19 +590,25 @@ class ExplicitPlanner(_PlannerBase):
                 a, kd = xs
                 state, r, term = step(state, a, kd)
                 g = g + disc * (1.0 - done) * r
-                return (state, g, disc * td.gamma, jnp.maximum(done, term.astype(jnp.float32))), None
+                return (state, g, disc * disc_rate, jnp.maximum(done, term.astype(jnp.float32))), None
 
             (state, g, disc, done), _ = jax.lax.scan(body, (start(z), 0.0, 1.0, 0.0), (acts, keys))
+            if not cfg.terminal_value:
+                return g
             k_a, k_q = jax.random.split(k)
             q = td.q_pair(s.qs, state.obs, act(state.obs, k_a), k_q, "avg")
             return g + disc * (1.0 - done) * q
 
+        def particles_value(z, acts, keys, k):  # mean over the candidate's particles
+            v = jax.vmap(one_value, in_axes=(0, None, 0, 0))(z, acts, keys, jax.random.split(k, n))
+            return v.mean()
+
         def pi_trajs(k):
-            sub = jax.tree.map(lambda x: x[:P], zs)
-            return jax.vmap(one_pi)(sub, dyn_keys[:P], jax.random.split(k, P))
+            sub = jax.tree.map(lambda x: x[:P, 0], zs)
+            return jax.vmap(one_pi)(sub, dyn_keys[:P, 0], jax.random.split(k, P))
 
         def value(acts, k):
-            return jax.vmap(one_value)(zs, acts, dyn_keys, jax.random.split(k, K))
+            return jax.vmap(particles_value)(zs, acts, dyn_keys, jax.random.split(k, K))
 
         return pi_trajs, value
 
@@ -591,13 +637,15 @@ class LatentPlanner(_PlannerBase):
                 z = td.next(m, z, a)
                 g = g + disc * (1.0 - done) * r
                 done = jnp.maximum(done, td.terminated(m, z).astype(jnp.float32))
-                return (z, g, disc * td.gamma, done), None
+                return (z, g, disc * (td.gamma if cfg.terminal_value else 1.0), done), None
 
             z = jnp.broadcast_to(z0, (K,) + z0.shape)
             zeros = jnp.zeros(K)
             (z, g, disc, done), _ = jax.lax.scan(
                 body, (z, zeros, 1.0, zeros), jnp.swapaxes(acts, 0, 1)
             )
+            if not cfg.terminal_value:
+                return g
             k_a, k_q = jax.random.split(k)
             q = td.q_pair(m["qs"], z, td.pi(s.pi, z, k_a)[0], k_q, "avg")
             return g + disc * (1.0 - done) * q

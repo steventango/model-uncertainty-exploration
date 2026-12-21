@@ -233,6 +233,20 @@ class TDMPC2Config:
     min_std: float = 0.05
     max_std: float = 2.0
     temperature: float = 0.5
+    # "cem": PETS's planner (Chua et al. 2018, official handful-of-trials code):
+    # truncated-normal CEM over [-1, 1] actions, mean/var smoothed by cem_alpha,
+    # initial std cem_init_std (range/4), executes the final mean's first action.
+    # PETS: horizon 30, num_samples 500, num_elites 50, iterations 5,
+    # num_pi_trajs 0, no terminal value, num_particles 20.
+    planner: Literal["mppi", "cem"] = "mppi"
+    cem_alpha: float = 0.1
+    cem_init_std: float = 0.5
+    # Model samples (epistemic indices) per candidate, each fixed over the
+    # horizon (PETS's TS-inf); the candidate's value is their mean.
+    num_particles: int = 1
+    # Bootstrap the plan with the learned Q (TD-MPC2). False: the undiscounted
+    # sum of model rewards over the horizon (PETS); Q and pi still train.
+    terminal_value: bool = True
     # Policy prior
     log_std_min: float = -10.0
     log_std_max: float = 2.0
