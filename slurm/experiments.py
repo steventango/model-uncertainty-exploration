@@ -1104,6 +1104,64 @@ eigsuff_mbpo_faithful4_walker = dataclasses.replace(
     "old epinet with elites; compare mbpoF3_pe",
 )
 
+# Recipe suite: the epinet v2 recipe (prior 0.3; Walker 100k 2543 vs PE 2463) against
+# the previous epinet (7 index samples, 5 elites; Walker 1192) and MBPO's ensemble,
+# MBPO with R only, k = 1, block updates. Classic control at the eigsuff budgets and
+# settings; D4RL bodies at the faithful-3 settings with the official per-env target
+# entropy, from scratch (105k steps, 5000 random) and jumpstarted from medium-replay
+# (100k online steps, no random phase).
+_SUITE_MODELS = ("ennv2", "e7", "pe")
+_SUITE_TARGET_ENTROPY = {  # official MBPO examples/config/<env>/0.py
+    "D4RL-HalfCheetah": -3.0,
+    "D4RL-Hopper": -1.0,
+    "D4RL-Walker2d": -3.0,
+    "D4RL-Ant": -4.0,
+}
+_SUITE_MR = {
+    "D4RL-HalfCheetah": "d4rl:halfcheetah-medium-replay-v2",
+    "D4RL-Hopper": "d4rl:hopper-medium-replay-v2",
+    "D4RL-Walker2d": "d4rl:walker2d-medium-replay-v2",
+    "D4RL-Ant": "d4rl:ant-medium-replay-v2",
+}
+
+
+def _suite_arm(env, model, data=None):
+    label = f"suite_{model}_{'mr' if data else 'scratch'}"
+    if env in _SUITE_TARGET_ENTROPY:
+        kv = {**_F, **_SINGLE, **_F3, "sac.target_entropy": _SUITE_TARGET_ENTROPY[env]}
+        if data:
+            kv.update({"sac.random_steps": 0, "max_steps": 100_000})
+        cfg = _matrix_mbpo(env, "R", data, label, steps=_FAITH_STEPS, **kv)
+    else:
+        cfg = _matrix_mbpo(env, "R", None, label, steps=EIG_CLASSIC_STEPS[env])
+    if model == "pe":
+        ov = tuple((k, v) for k, v in cfg.overrides if not k.startswith("model."))
+        return dataclasses.replace(cfg, model="pe", overrides=ov)
+    extra = {**_ENN_V2, "model.prior_scale": 0.3} if model == "ennv2" else _E7
+    return dataclasses.replace(cfg, overrides=_with(cfg.overrides, **extra))
+
+
+eigsuff_recipe_suite = Experiment(
+    name="eigsuff_recipe_suite",
+    configs=tuple(
+        _suite_arm(env, model, data)
+        for env, datas in (
+            ("Pendulum-v1", (None,)),
+            ("MountainCarContinuous-v0", (None,)),
+            *((e, (None, _SUITE_MR[e])) for e in _SUITE_TARGET_ENTROPY),
+        )
+        for data in datas
+        for model in _SUITE_MODELS
+    ),
+    num_seeds=10,
+    seed_shards=2,
+    time_limit="12:00:00",
+    memory_gb=32,
+    vram_gb=8,
+    description="Epinet v2 recipe vs previous epinet vs PE, MBPO R: Pendulum, "
+    "MountainCarContinuous, D4RL HalfCheetah/Hopper/Walker2d/Ant x {scratch, medium-replay}",
+)
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -1190,5 +1248,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_mbpo_faithful2_walker,
         eigsuff_mbpo_faithful3_walker,
         eigsuff_mbpo_faithful4_walker,
+        eigsuff_recipe_suite,
     )
 }

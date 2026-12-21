@@ -344,9 +344,9 @@ class Args:
                 raise ValueError("--offline-dataset jumpstarts an online run")
             if self.model_free:
                 raise ValueError("--offline-dataset needs a model-based agent")
-            if self.model.name != "enn":
+            if self.model.name not in ("enn", "pe"):
                 raise ValueError(
-                    "--offline-dataset needs --model enn (BLR places one RBF "
+                    "--offline-dataset needs --model enn or pe (BLR places one RBF "
                     "center per stored datapoint)"
                 )
         if self.solver == "mbpo" and (

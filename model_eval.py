@@ -42,7 +42,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from offline_data import d4rl_dataset_path
+from offline_data import d4rl_dataset_path, d4rl_obs
 
 D4RL_DATASETS = (
     "random",
@@ -56,6 +56,7 @@ _D4RL_BODIES = (
     ("D4RL-HalfCheetah", "halfcheetah"),
     ("D4RL-Walker2d", "walker2d"),
     ("D4RL-Hopper", "hopper"),
+    ("D4RL-Ant", "ant"),
 )
 COVERAGE_DIR_ENV = "MODEL_EVAL_COVERAGE_DIR"
 
@@ -100,10 +101,11 @@ def to_sincos(obs: np.ndarray) -> np.ndarray:
 def _heldout_rows(path: str, n: int) -> tuple:
     with h5py.File(path, "r") as h:
         idx = heldout_indices(h["observations"].shape[0], n)
-        return tuple(
+        obs, act, nxt = (
             h[k][idx].astype(np.float32)
             for k in ("observations", "actions", "next_observations")
         )
+    return d4rl_obs(obs), act, d4rl_obs(nxt)
 
 
 def load_heldout(env_name: str, n: int) -> dict:
@@ -152,14 +154,15 @@ def make_true_step(env, env_name: str, batched: bool = True):
     from environments.d4rl_remote import _PARTS, D4RLState
 
     nq, nv = base.nq, base.nv
+    skip = getattr(base, "obs_qpos_skip", 1)  # root coords the obs leaves out
     sincos = env_name.endswith("-SinCos")
 
     def one(obs, act):
         if sincos:  # back to the raw [z, th, joints, qvel]
             th = jnp.arctan2(obs[1], obs[-1])
             obs = jnp.concatenate([obs[:1], th[None], obs[2:-1]])
-        qpos = jnp.concatenate([jnp.zeros(1), obs[: nq - 1]])
-        qvel = obs[nq - 1 : nq - 1 + nv]
+        qpos = jnp.concatenate([jnp.zeros(skip), obs[: nq - skip]])
+        qvel = obs[nq - skip : nq - skip + nv]
         hi = jnp.concatenate([qpos, qvel, jnp.zeros(nv)])
         phys = jnp.stack([hi] + [jnp.zeros_like(hi)] * (_PARTS - 1))
         state = D4RLState(phys=phys, goal=jnp.zeros(2), time=jnp.zeros((), jnp.int32))

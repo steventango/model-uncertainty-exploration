@@ -151,7 +151,9 @@ class HopperBraxWrapper(BraxStateReconstructionWrapper):
         angle = next_obs[1]  # q[rooty] = trunk lean (brax uses this directly)
         is_healthy = (z > 0.7) & (angle > -0.2) & (angle < 0.2)
         terminated = ~is_healthy
-        x_vel = next_obs[5]  # qd[rootx] ≈ forward velocity
+        # (x_after - x_before) / dt ~ the mean of the endpoint velocities qd[rootx]
+        # (error std 0.0055 vs 0.046 for next_obs[5] alone, on hopper medium-replay-v2)
+        x_vel = 0.5 * (obs[5] + next_obs[5])
         reward = x_vel + 1.0 - 1e-3 * jnp.sum(jnp.square(action))
         return reward, terminated
 
@@ -187,6 +189,22 @@ class AntBraxWrapper(BraxStateReconstructionWrapper):
         x_vel = next_obs[13]  # qd[vx] = rootx velocity
         reward = x_vel + 1.0 - 0.5 * jnp.sum(jnp.square(action))
         return reward, terminated
+
+
+class AntD4RLWrapper(BraxStateReconstructionWrapper):
+    """D4RL-Ant (MBPO's truncated obs) = [z, quat(4), 8 joints, qvel(14)]; 27-D.
+
+    Terminates unless 0.2 <= z <= 1.0 and finite (MBPO's static termination_fn).
+    Reward from the mean of the endpoint x-velocities (unbiased on ant
+    medium-replay-v2: mean error 0.0014, vs 0.0025 for next_obs[13] alone and
+    an error spread 2.6x smaller)."""
+
+    def obs_to_reward_terminated(self, obs, action, next_obs, params):
+        z = next_obs[0]
+        healthy = jnp.all(jnp.isfinite(next_obs)) & (z >= 0.2) & (z <= 1.0)
+        x_vel = 0.5 * (obs[13] + next_obs[13])
+        reward = x_vel + 1.0 - 0.5 * jnp.sum(jnp.square(jnp.clip(action, -1.0, 1.0)))
+        return reward, ~healthy
 
 
 class ReacherBraxWrapper(BraxStateReconstructionWrapper):
@@ -286,6 +304,7 @@ _WRAPPER_MAP = {
     "D4RL-HalfCheetah-SinCos": HalfCheetahBraxWrapper,
     "D4RL-Hopper": HopperBraxWrapper,
     "D4RL-Walker2d": Walker2dBraxWrapper,
+    "D4RL-Ant": AntD4RLWrapper,
 }
 
 BRAX_ENVS = frozenset(
