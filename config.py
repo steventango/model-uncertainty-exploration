@@ -61,6 +61,14 @@ class ENNConfig:
     early_stop_patience: int = 0
     max_epochs: int = 1000
     min_epoch_steps: int = 50  # an epoch is at least this many minibatches
+    # Gaussian head: the epinet (prior + learnable) perturbs only the mean outputs.
+    epinet_loc_only: bool = False
+    # Gaussian head: train the base net on its own NLL and the epinet on the NLL of
+    # stop_gradient(base) + epinet, so index noise never reaches the base's gradients.
+    decouple_base: bool = False
+    # Multiplies the Gaussian NLL. 2.0 = PETS/MBPO's (mu-y)^2 e^-logvar + logvar, the
+    # scale their 0.01 logvar-bound penalty (logvar_bounds) is weighed against.
+    nll_scale: float = 1.0
     # >0: model minibatch size, in place of the run's default (episode length).
     minibatch_size: int = 0
     epinet: EpinetConfig = field(default_factory=EpinetConfig)
@@ -84,6 +92,10 @@ class PEConfig:
     max_epochs: int = 1000  # official: none (early stopping only)
     head: str = "gaussian"
     update_steps: int = 0  # unused (early stopping)
+    # Ablations (official: True / False): per-member bootstrap of the training rows;
+    # each member stops on its own patience instead of all stopping together.
+    bootstrap: bool = True
+    independent_stop: bool = False
 
 
 @dataclass(frozen=True)

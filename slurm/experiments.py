@@ -1082,6 +1082,9 @@ _ENN_FIX = {"model.head": "gaussian", "model.beta_nll": 0.0, "model.logvar_bound
             "model.init_scale": 0.5, "model.minibatch_size": 256,
             "model.early_stop_patience": 5}
 
+_ENN_V2 = {**_ENN_FIX, "model.epinet_loc_only": True, "model.decouple_base": True,
+           "model.nll_scale": 2.0}
+
 eigsuff_mbpo_faithful4_walker = dataclasses.replace(
     eigsuff_mbpo_faithful_walker,
     name="eigsuff_mbpo_faithful4_walker",
@@ -1089,6 +1092,12 @@ eigsuff_mbpo_faithful4_walker = dataclasses.replace(
         _faith("mbpoF4_ennfix_p1", **_ENN_FIX, **_F3),
         _faith("mbpoF4_ennfix_p03", **_ENN_FIX, **{"model.prior_scale": 0.3}, **_F3),
         _faith("mbpoF4_e7", **_E7, **_F3),
+        # v2 (appended: task ids stay stable). Offline Walker study: the base net
+        # trained on its own NLL (decouple_base), the epinet perturbing only the mean
+        # (epinet_loc_only), PETS NLL scale (nll_scale 2) -> one-sample expert error at
+        # 80k rows 0.082-0.095 vs PE 0.086; a small prior keeps samples accurate.
+        _faith("mbpoF4_ennv2_p01", **_ENN_V2, **{"model.prior_scale": 0.1}, **_F3),
+        _faith("mbpoF4_ennv2_p03", **_ENN_V2, **{"model.prior_scale": 0.3}, **_F3),
     ),
     description="MBPO faithfulness 4, Walker2d 105k, block updates, all fixes: epinet "
     "trained like PE members (NLL, half init, MBPO early stopping; prior 1 / 0.3) vs the "

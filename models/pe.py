@@ -139,6 +139,9 @@ def _train(model: PEModel, opt: PEOptState, dataset, pointer, rngs: nnx.Rngs, cf
     steps_per_epoch = (n_train + B - 1) // B
     # per-member bootstrap of the training rows, drawn once (rows >= n_train unused)
     boot = jax.random.randint(rngs(), (E, N), 0, n_train)
+    if not cfg.get("BOOTSTRAP", True):  # every member on the same rows (own shuffles)
+        boot = jnp.broadcast_to(jnp.arange(N) % n_train, (E, N))
+    indep = cfg.get("INDEPENDENT_STOP", False)
     valid = jnp.arange(N) < n_train
 
     def xy(idx):
@@ -167,6 +170,7 @@ def _train(model: PEModel, opt: PEOptState, dataset, pointer, rngs: nnx.Rngs, cf
     def epoch(carry):
         p, o, best_p, best, since, ep, key, boot, _ = carry
         key, k = jax.random.split(key)
+        active = since <= cfg["MAX_EPOCHS_SINCE_UPDATE"]  # (E,) if indep, else scalar
         # shuffle each member's bootstrap rows (bnn.py shuffle_rows)
         order = jnp.argsort(jnp.where(valid, jax.random.uniform(k, (E, N)), 2.0), axis=1)
         boot = jnp.take_along_axis(boot, order, axis=1)
@@ -177,6 +181,8 @@ def _train(model: PEModel, opt: PEOptState, dataset, pointer, rngs: nnx.Rngs, cf
             xb, yb = xy(perm[H + r])
             (_, nll), g = jax.value_and_grad(loss_fn, has_aux=True)(p, xb, yb)
             upd, o = tx.update(g, o, p)
+            if indep:  # a member that has stopped keeps its weights
+                upd = jax.tree.map(lambda u, q: u * active.reshape((E,) + (1,) * (q.ndim - 1)).astype(u.dtype) if _is_member(q) else u, upd, p)
             return optax.apply_updates(p, upd), o, nll
 
         p, o, tl = jax.lax.fori_loop(0, steps_per_epoch, step, (p, o, jnp.zeros(())))
@@ -185,14 +191,15 @@ def _train(model: PEModel, opt: PEOptState, dataset, pointer, rngs: nnx.Rngs, cf
         keep = lambda q: improved.reshape((E,) + (1,) * (q.ndim - 1))
         best_p = jax.tree.map(lambda b, q: jnp.where(keep(q), q, b) if _is_member(q) else q, best_p, p)
         best = jnp.where(improved, mse, best)
-        since = jnp.where(improved.any(), 0, since + 1)
+        since = jnp.where(improved, 0, since + 1) if indep else jnp.where(improved.any(), 0, since + 1)
         return p, o, best_p, best, since, ep + 1, key, boot, tl
 
     def cond(carry):
         since, ep = carry[4], carry[5]
-        return (since <= cfg["MAX_EPOCHS_SINCE_UPDATE"]) & (ep < cfg["MAX_EPOCHS"])
+        return (since <= cfg["MAX_EPOCHS_SINCE_UPDATE"]).any() & (ep < cfg["MAX_EPOCHS"])
 
-    init = (params, opt.opt_state.get_value(), params, jnp.full(E, 1e10), jnp.int32(0),
+    since0 = jnp.zeros(E, jnp.int32) if indep else jnp.int32(0)
+    init = (params, opt.opt_state.get_value(), params, jnp.full(E, 1e10), since0,
             jnp.int32(0), rngs(), boot, jnp.zeros(()))
     p, o, best_p, best, _, ep, _, _, tl = jax.lax.while_loop(cond, epoch, init)
     # each member's best-holdout weights (bnn.py _set_state); bounds keep their last value

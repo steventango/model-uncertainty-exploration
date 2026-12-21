@@ -46,6 +46,9 @@ class ENNModel(WorldModel):
         early_stop_patience: int = 0,
         max_epochs: int = 1000,
         min_epoch_steps: int = 50,
+        epinet_loc_only: bool = False,
+        decouple_base: bool = False,
+        nll_scale: float = 1.0,
     ):
         super().__init__(
             in_features=in_features,
@@ -73,6 +76,9 @@ class ENNModel(WorldModel):
         self.early_stop_patience = early_stop_patience
         self.max_epochs = max_epochs
         self.min_epoch_steps = min_epoch_steps
+        self.epinet_loc_only = epinet_loc_only
+        self.decouple_base = decouple_base
+        self.nll_scale = nll_scale
         if elite_samples:
             self.elite_z = nnx.Variable(jnp.zeros((num_elites, enn.index_dim)))
 
@@ -82,7 +88,11 @@ class ENNModel(WorldModel):
 
     def predict_sample(self, x, index):
         """Single input x, single index vector → sample output."""
-        return self.enn(x, index)[1]
+        y, ys = self.enn(x, index)
+        if self.epinet_loc_only and self.head == "gaussian":
+            # the index perturbs only the mean; the log-variance is the base net's
+            ys = jnp.concatenate([ys[..., : self.obs_dim], y[..., self.obs_dim :]], -1)
+        return ys
 
     def sample_index(self, key, num_samples: int):
         if self.elite_samples:  # one of the held-out-best indices (MBPO elites)
@@ -248,8 +258,16 @@ def _loss_fn(model: ENNModel, batch, indices, rngs: nnx.Rngs):
     delta_next_state_target = delta_next_state + noise[:, : model.obs_dim]
 
     if model.head == "gaussian":
-        nll = _beta_nll(model, logits, delta_next_state_target)
-        nll = masked_mean(nll)
+        if model.decouple_base:
+            # base on its own likelihood; the epinet on top of the stopped base (its
+            # inputs are already stopped), so index noise never reaches the base
+            yb = model.enn.base(x)[0]
+            nll = masked_mean(_beta_nll(model, yb, delta_next_state_target))
+            ys = jax.lax.stop_gradient(yb) + (logits - yb)
+            nll = nll + masked_mean(_beta_nll(model, ys, delta_next_state_target))
+        else:
+            nll = masked_mean(_beta_nll(model, logits, delta_next_state_target))
+        nll = model.nll_scale * nll
         loss = nll
         if model.logvar_bounds:  # keeps the bounds tight (PETS)
             loss += 0.01 * (model.max_logvar[...].sum() - model.min_logvar[...].sum())
@@ -513,6 +531,9 @@ def _make_batched_model(
             early_stop_patience=model_config.get("EARLY_STOP_PATIENCE", 0),
             max_epochs=model_config.get("MAX_EPOCHS", 1000),
             min_epoch_steps=model_config.get("MIN_EPOCH_STEPS", 50),
+            epinet_loc_only=model_config.get("EPINET_LOC_ONLY", False),
+            decouple_base=model_config.get("DECOUPLE_BASE", False),
+            nll_scale=model_config.get("NLL_SCALE", 1.0),
             bootstrap=model_config["BOOTSTRAP"],
             bootstrap_noise=model_config["BOOTSTRAP_NOISE"],
             l2=model_config["L2"],
