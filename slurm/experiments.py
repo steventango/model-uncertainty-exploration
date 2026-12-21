@@ -1178,6 +1178,27 @@ eigsuff_pets_walker = dataclasses.replace(
     description="PETS planner (CEM H30, 20 particles) with/without terminal Q, Walker2d 100k, R",
 )
 
+def _pets_horizon_arms():
+    """eigsuff_pets_walker's arms at shorter CEM horizons (PETS uses 30)."""
+    return tuple(
+        dataclasses.replace(
+            r, label=r.label.replace("_R", f"_h{h}_R"),
+            overrides=_with(r.overrides, **{"tdmpc2.horizon": h}),
+        )
+        for h in (5, 10, 15)
+        for r in _pets_arms()
+    )
+
+
+# H30 tasks took ~2.9h on an H100; planning cost scales with the horizon.
+eigsuff_pets_horizon_walker = dataclasses.replace(
+    eigsuff_pets_walker,
+    name="eigsuff_pets_horizon_walker",
+    configs=_pets_horizon_arms(),
+    time_limit="12:00:00",
+    description="PETS planner at horizons 5/10/15, with/without terminal Q, Walker2d 100k, R",
+)
+
 EXPERIMENTS: dict[str, Experiment] = {
     exp.name: exp
     for exp in (
@@ -1227,5 +1248,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_tdmpc2_walker,
         eigsuff_tdmpc2_walker_utd,
         eigsuff_pets_walker,
+        eigsuff_pets_horizon_walker,
     )
 }
