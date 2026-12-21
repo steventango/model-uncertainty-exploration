@@ -53,6 +53,14 @@ class ENNConfig:
     # the lowest held-out delta-obs MSE; sample_index draws only among those.
     elite_samples: int = 0
     num_elites: int = 5
+    # Scales the base network's initial kernels (0.5 = MBPO's std 1/(2 sqrt(fan_in))).
+    init_scale: float = 1.0
+    # >0: hold out a fixed 20% of rows (index % 5 == 4, at most 5000), never trained
+    # on, score the base net on them after each of restore_chunks equal parts of the
+    # update_steps (and before), and keep the best weights (MBPO's _set_state).
+    restore_chunks: int = 0
+    # >0: model minibatch size, in place of the run's default (episode length).
+    minibatch_size: int = 0
     epinet: EpinetConfig = field(default_factory=EpinetConfig)
 
 
@@ -383,7 +391,7 @@ def model_config_dict(
     RBF bank places one center per stored datapoint.
     """
     d: dict = {k.upper(): v for k, v in dataclasses.asdict(m).items()}
-    d["MINIBATCH_SIZE"] = minibatch_size
+    d["MINIBATCH_SIZE"] = getattr(m, "minibatch_size", 0) or minibatch_size
     if isinstance(m, BLRConfig) and m.feature_type == "rbf":
         d["NUM_FEATURES"] = max_data
     return d

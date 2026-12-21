@@ -1073,6 +1073,28 @@ eigsuff_mbpo_faithful3_walker = dataclasses.replace(
     "elites, no obs clip, U[-1,1] warm-up, 2-point reward oracle, first-episode eval)",
 )
 
+# Faithfulness 4: the epinet trained like MBPO's ensemble members (offline Walker test:
+# held-out D4RL medium/expert delta-obs MSE 0.50/0.75 -> 0.16/0.29; PE 0.10/0.11).
+# Gaussian head with pure NLL (beta 0) and PETS logvar bounds, half-size init, batch
+# 256, 1000 steps per retrain in 5 parts on a fixed 20% holdout with MBPO's 1% rule
+# (weights rewind to the last part that improved it by > 1%), no elites.
+_ENN_FIX = {"model.head": "gaussian", "model.beta_nll": 0.0, "model.logvar_bounds": True,
+            "model.init_scale": 0.5, "model.minibatch_size": 256, "model.update_steps": 1000,
+            "model.restore_chunks": 5}
+
+eigsuff_mbpo_faithful4_walker = dataclasses.replace(
+    eigsuff_mbpo_faithful_walker,
+    name="eigsuff_mbpo_faithful4_walker",
+    configs=(
+        _faith("mbpoF4_ennfix_p1", **_ENN_FIX, **_F3),
+        _faith("mbpoF4_ennfix_p03", **_ENN_FIX, **{"model.prior_scale": 0.3}, **_F3),
+        _faith("mbpoF4_e7", **_E7, **_F3),
+    ),
+    description="MBPO faithfulness 4, Walker2d 105k, block updates, all fixes: epinet "
+    "trained like PE members (NLL, half init, 1% holdout rule; prior 1 / 0.3) vs the "
+    "old epinet with elites; compare mbpoF3_pe",
+)
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -1158,5 +1180,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_mbpo_faithful_walker,
         eigsuff_mbpo_faithful2_walker,
         eigsuff_mbpo_faithful3_walker,
+        eigsuff_mbpo_faithful4_walker,
     )
 }

@@ -43,6 +43,7 @@ class ENNModel(WorldModel):
         logvar_bounds: bool = False,
         elite_samples: int = 0,
         num_elites: int = 5,
+        restore_chunks: int = 0,
     ):
         super().__init__(
             in_features=in_features,
@@ -67,6 +68,7 @@ class ENNModel(WorldModel):
         self.label_smoothing = label_smoothing
         self.bootstrap_key = nnx.Variable(rngs.bootstrap())
         self.elite_samples = elite_samples
+        self.restore_chunks = restore_chunks
         if elite_samples:
             self.elite_z = nnx.Variable(jnp.zeros((num_elites, enn.index_dim)))
 
@@ -347,6 +349,12 @@ def _train_model(
 
         def draw(key):
             return perm[H + jax.random.randint(key, (minibatch_size,), 0, jnp.maximum(n - H, 1))]
+    elif model.restore_chunks:  # fixed holdout: rows 4, 9, 14, ... (at most 5000)
+        HR = max(1, min(5000, dataset.obs.shape[0] // 5))
+
+        def draw(key):
+            j = jax.random.randint(key, (minibatch_size,), 0, pointer)
+            return jnp.where((j % 5 == 4) & (j < 5 * HR), j - 1, j)
     else:
 
         def draw(key):
@@ -362,8 +370,12 @@ def _train_model(
         _train_step(model, optimizer, metrics, rngs, minibatch, indices)
         return (model, optimizer, metrics, rngs), metrics.compute()
 
-    train_state = (model, optimizer, metrics, rngs)
-    _, history = nnx.scan(train_step_fn, length=update_steps)(train_state, None)
+    if model.restore_chunks:
+        history = _train_restore(model, optimizer, metrics, rngs, dataset, pointer,
+                                 update_steps, train_step_fn, HR)
+    else:
+        train_state = (model, optimizer, metrics, rngs)
+        _, history = nnx.scan(train_step_fn, length=update_steps)(train_state, None)
     if model.elite_samples:
         hold = perm[:HM]
         w = (jnp.arange(HM) < H).astype(jnp.float32)
@@ -376,6 +388,44 @@ def _train_model(
         model.elite_z[...] = z[jnp.argsort(mse)[:k]]
         history = {**history, "elite_mse": jnp.broadcast_to(jnp.sort(mse)[:k].mean(), (update_steps,))}
     return history
+
+
+def _train_restore(model, optimizer, metrics, rngs, dataset, pointer, update_steps,
+                   train_step_fn, HR):
+    """update_steps in restore_chunks equal parts; after each (and before the first)
+    score the base net's delta-obs MSE on the fixed holdout; end on the weights of the
+    last part that improved it by more than 1%."""
+    C = model.restore_chunks
+    assert update_steps % C == 0, "update_steps must be a multiple of restore_chunks"
+    hold = 4 + 5 * jnp.arange(HR)
+    w = (hold < pointer).astype(jnp.float32)
+    hold = jnp.minimum(hold, dataset.obs.shape[0] - 1)
+    x = model.normalize_input(model.build_input(dataset.obs[hold], dataset.action[hold]))
+    y = model.normalize_delta_obs(dataset.info["final_observation"][hold] - dataset.obs[hold])
+
+    def score():
+        pred, _ = model.enn.base(x)
+        se = ((pred[..., : model.obs_dim] - y) ** 2).mean(-1)
+        return (se * w).sum() / jnp.maximum(w.sum(), 1.0)
+
+    best = nnx.clone(nnx.state(model, nnx.Param))
+    best_mse = score()
+    hist = []
+    for _ in range(C):
+        train_state = (model, optimizer, metrics, rngs)
+        _, h = nnx.scan(train_step_fn, length=update_steps // C)(train_state, None)
+        hist.append(h)
+        mse = score()
+        # MBPO's rule: a part counts only if it improves the holdout by > 1%; the
+        # weights rewind to the last part that did (so a retrain on data the net
+        # already fits changes nothing, instead of grinding on and overfitting).
+        better = mse < 0.99 * best_mse
+        cur = nnx.state(model, nnx.Param)
+        best = jax.tree.map(lambda c, b, keep=better: jnp.where(keep, c, b), cur, best)
+        best_mse = jnp.where(better, mse, best_mse)
+    nnx.update(model, best)
+    history = jax.tree.map(lambda *a: jnp.concatenate(a), *hist)
+    return {**history, "holdout_mse": jnp.broadcast_to(best_mse, (update_steps,))}
 
 
 def _make_batched_model(
@@ -418,6 +468,11 @@ def _make_batched_model(
             epinet_input=epinet.get("input", "raw"),
             rngs=rngs,
         )
+        init_scale = model_config.get("INIT_SCALE", 1.0)
+        if init_scale != 1.0:
+            for _, node in nnx.iter_graph(enn.base):
+                if isinstance(node, nnx.Linear):
+                    node.kernel[...] = node.kernel[...] * init_scale
         model = ENNModel(
             enn,
             in_features,
@@ -430,6 +485,7 @@ def _make_batched_model(
             logvar_bounds=model_config.get("LOGVAR_BOUNDS", False),
             elite_samples=model_config.get("ELITE_SAMPLES", 0),
             num_elites=model_config.get("NUM_ELITES", 5),
+            restore_chunks=model_config.get("RESTORE_CHUNKS", 0),
             bootstrap=model_config["BOOTSTRAP"],
             bootstrap_noise=model_config["BOOTSTRAP_NOISE"],
             l2=model_config["L2"],
