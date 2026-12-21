@@ -43,7 +43,9 @@ class ENNModel(WorldModel):
         logvar_bounds: bool = False,
         elite_samples: int = 0,
         num_elites: int = 5,
-        restore_chunks: int = 0,
+        early_stop_patience: int = 0,
+        max_epochs: int = 1000,
+        min_epoch_steps: int = 50,
     ):
         super().__init__(
             in_features=in_features,
@@ -68,7 +70,9 @@ class ENNModel(WorldModel):
         self.label_smoothing = label_smoothing
         self.bootstrap_key = nnx.Variable(rngs.bootstrap())
         self.elite_samples = elite_samples
-        self.restore_chunks = restore_chunks
+        self.early_stop_patience = early_stop_patience
+        self.max_epochs = max_epochs
+        self.min_epoch_steps = min_epoch_steps
         if elite_samples:
             self.elite_z = nnx.Variable(jnp.zeros((num_elites, enn.index_dim)))
 
@@ -349,12 +353,6 @@ def _train_model(
 
         def draw(key):
             return perm[H + jax.random.randint(key, (minibatch_size,), 0, jnp.maximum(n - H, 1))]
-    elif model.restore_chunks:  # fixed holdout: rows 4, 9, 14, ... (at most 5000)
-        HR = max(1, min(5000, dataset.obs.shape[0] // 5))
-
-        def draw(key):
-            j = jax.random.randint(key, (minibatch_size,), 0, pointer)
-            return jnp.where((j % 5 == 4) & (j < 5 * HR), j - 1, j)
     else:
 
         def draw(key):
@@ -370,12 +368,11 @@ def _train_model(
         _train_step(model, optimizer, metrics, rngs, minibatch, indices)
         return (model, optimizer, metrics, rngs), metrics.compute()
 
-    if model.restore_chunks:
-        history = _train_restore(model, optimizer, metrics, rngs, dataset, pointer,
-                                 update_steps, train_step_fn, HR)
-    else:
-        train_state = (model, optimizer, metrics, rngs)
-        _, history = nnx.scan(train_step_fn, length=update_steps)(train_state, None)
+    if model.early_stop_patience:
+        return _train_early_stop(model, optimizer, metrics, rngs, dataset, pointer,
+                                 minibatch_size)
+    train_state = (model, optimizer, metrics, rngs)
+    _, history = nnx.scan(train_step_fn, length=update_steps)(train_state, None)
     if model.elite_samples:
         hold = perm[:HM]
         w = (jnp.arange(HM) < H).astype(jnp.float32)
@@ -390,42 +387,70 @@ def _train_model(
     return history
 
 
-def _train_restore(model, optimizer, metrics, rngs, dataset, pointer, update_steps,
-                   train_step_fn, HR):
-    """update_steps in restore_chunks equal parts; after each (and before the first)
-    score the base net's delta-obs MSE on the fixed holdout; end on the weights of the
-    last part that improved it by more than 1%."""
-    C = model.restore_chunks
-    assert update_steps % C == 0, "update_steps must be a multiple of restore_chunks"
-    hold = 4 + 5 * jnp.arange(HR)
-    w = (hold < pointer).astype(jnp.float32)
-    hold = jnp.minimum(hold, dataset.obs.shape[0] - 1)
+def _train_early_stop(model, optimizer, metrics, rngs, dataset, pointer, minibatch_size):
+    """MBPO's model training (bnn.py ``train``): epochs over a shuffled training split
+    until no epoch has improved the holdout delta-obs MSE by more than 1% for more than
+    ``early_stop_patience`` epochs (or ``max_epochs``), then restore the weights of the
+    last epoch that did (``_set_state``).
+
+    Holdout: every row with index % 5 == 4 (20%), never trained on, so the warm-started
+    net has not seen it (MBPO redraws a random one each call, which leaks); scored on
+    at most 5000 of them, spread over the buffer. Scored on the base net's loc."""
+    N, B = dataset.obs.shape[0], minibatch_size
+    HR = max(1, min(5000, N // 5))
+    n = jnp.asarray(pointer)
+    K = n // 5  # holdout rows below the pointer: 4, 9, ..., 5K - 1
+    j = jnp.arange(HR)
+    hold = jnp.minimum(5 * jnp.where(K <= HR, j, (j * K) // HR) + 4, N - 1)
+    w = (j < K).astype(jnp.float32)
     x = model.normalize_input(model.build_input(dataset.obs[hold], dataset.action[hold]))
     y = model.normalize_delta_obs(dataset.info["final_observation"][hold] - dataset.obs[hold])
+    rows = jnp.arange(N)
+    train_ok = (rows < n) & (rows % 5 != 4)
+    n_train = jnp.maximum(train_ok.sum(), 1)
+    # at least min_epoch_steps per epoch: with ~1000 rows a pass is ~3 steps, too few
+    # for the untrained net to gain 1% in the patience window, and every retrain then
+    # rewinds to the untrained weights (MBPO first trains at 5000 rows, 7 nets).
+    steps = jnp.maximum((n_train + B - 1) // B, model.min_epoch_steps)
 
-    def score():
-        pred, _ = model.enn.base(x)
-        se = ((pred[..., : model.obs_dim] - y) ** 2).mean(-1)
+    def score(m):
+        pred, _ = m.enn.base(x)
+        se = ((pred[..., : m.obs_dim] - y) ** 2).mean(-1)
         return (se * w).sum() / jnp.maximum(w.sum(), 1.0)
 
-    best = nnx.clone(nnx.state(model, nnx.Param))
-    best_mse = score()
-    hist = []
-    for _ in range(C):
-        train_state = (model, optimizer, metrics, rngs)
-        _, h = nnx.scan(train_step_fn, length=update_steps // C)(train_state, None)
-        hist.append(h)
-        mse = score()
-        # MBPO's rule: a part counts only if it improves the holdout by > 1%; the
-        # weights rewind to the last part that did (so a retrain on data the net
-        # already fits changes nothing, instead of grinding on and overfitting).
-        better = mse < 0.99 * best_mse
-        cur = nnx.state(model, nnx.Param)
-        best = jax.tree.map(lambda c, b, keep=better: jnp.where(keep, c, b), cur, best)
+    def cond(c):
+        *_, since, ep, _ = c
+        return (since <= model.early_stop_patience) & (ep < model.max_epochs)
+
+    def epoch(c):
+        m, o, me, r, best, best_mse, since, ep, _ = c
+        perm = jnp.argsort(jnp.where(train_ok, jax.random.uniform(r(), (N,)), 2.0))
+        me.reset()
+
+        def step(i, objs):
+            m, o, me, r = objs
+            idx = perm[(i * B + jnp.arange(B)) % n_train]
+            batch = jax.tree_util.tree_map(lambda a: jnp.take(a, idx, axis=0), dataset)
+            _train_step(m, o, me, r, batch, idx)
+            return m, o, me, r
+
+        m, o, me, r = nnx.fori_loop(0, steps, step, (m, o, me, r))
+        mse = score(m)
+        better = mse < 0.99 * best_mse  # bnn.py _save_best: improvement > 1%
+        cur = nnx.to_pure_dict(nnx.state(m, nnx.Param))
+        best = jax.tree.map(lambda a, b, keep=better: jnp.where(keep, a, b), cur, best)
         best_mse = jnp.where(better, mse, best_mse)
-    nnx.update(model, best)
-    history = jax.tree.map(lambda *a: jnp.concatenate(a), *hist)
-    return {**history, "holdout_mse": jnp.broadcast_to(best_mse, (update_steps,))}
+        since = jnp.where(better, 0, since + 1)
+        return m, o, me, r, best, best_mse, since, ep + 1, me.compute()["loss"]
+
+    best0 = jax.tree.map(jnp.copy, nnx.to_pure_dict(nnx.state(model, nnx.Param)))
+    init = (model, optimizer, metrics, rngs, best0,
+            score(model), jnp.int32(0), jnp.int32(0), jnp.zeros(()))
+    *_, best, best_mse, _, ep, loss = nnx.while_loop(cond, epoch, init)
+    params = nnx.state(model, nnx.Param)
+    nnx.replace_by_pure_dict(params, best)
+    nnx.update(model, params)
+    return {"loss": loss[None], "holdout_mse": best_mse[None], "epochs": ep[None]}
 
 
 def _make_batched_model(
@@ -485,7 +510,9 @@ def _make_batched_model(
             logvar_bounds=model_config.get("LOGVAR_BOUNDS", False),
             elite_samples=model_config.get("ELITE_SAMPLES", 0),
             num_elites=model_config.get("NUM_ELITES", 5),
-            restore_chunks=model_config.get("RESTORE_CHUNKS", 0),
+            early_stop_patience=model_config.get("EARLY_STOP_PATIENCE", 0),
+            max_epochs=model_config.get("MAX_EPOCHS", 1000),
+            min_epoch_steps=model_config.get("MIN_EPOCH_STEPS", 50),
             bootstrap=model_config["BOOTSTRAP"],
             bootstrap_noise=model_config["BOOTSTRAP_NOISE"],
             l2=model_config["L2"],

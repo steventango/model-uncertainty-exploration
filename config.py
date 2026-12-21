@@ -55,10 +55,12 @@ class ENNConfig:
     num_elites: int = 5
     # Scales the base network's initial kernels (0.5 = MBPO's std 1/(2 sqrt(fan_in))).
     init_scale: float = 1.0
-    # >0: hold out a fixed 20% of rows (index % 5 == 4, at most 5000), never trained
-    # on, score the base net on them after each of restore_chunks equal parts of the
-    # update_steps (and before), and keep the best weights (MBPO's _set_state).
-    restore_chunks: int = 0
+    # >0: MBPO's training (bnn.py) in place of update_steps: epochs over 80% of the
+    # rows until none improves a fixed 20% holdout by > 1% for more than this many
+    # epochs (MBPO: 5), then restore the last weights that did. Cap: max_epochs.
+    early_stop_patience: int = 0
+    max_epochs: int = 1000
+    min_epoch_steps: int = 50  # an epoch is at least this many minibatches
     # >0: model minibatch size, in place of the run's default (episode length).
     minibatch_size: int = 0
     epinet: EpinetConfig = field(default_factory=EpinetConfig)
