@@ -30,8 +30,9 @@ dependencies = [
 # CUDA by default; AMD nodes (Nibi's MI300A) sync with `--no-group cuda --group rocm`.
 default-groups = ["dev", "cuda"]
 conflicts = [[{ group = "cuda" }, { group = "rocm" }]]
-# GPJax pins jax<0.11, but MI300A needs jax>=0.12.1. Nothing on main imports GPJax yet;
-# check the GP model (PR #79) on this jax before relying on it.
+# MI300A needs jax>=0.12.1, but gymnax caps jax<0.12 and GPJax 0.15 caps jax/jaxlib<0.11.
+# Both work on 0.12.1: the tests pass, and the GP model (PR #79, GPJax 1.0) logs the same
+# values as on jax 0.10 to float32 precision.
 override-dependencies = ["jax>=0.12.1", "jaxlib>=0.12.1"]
 
 [tool.uv.sources]
