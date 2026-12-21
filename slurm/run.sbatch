@@ -32,7 +32,17 @@ git clone --quiet "$project_root" "$workdir"
 git -C "$workdir" checkout --quiet --detach "$GIT_COMMIT"
 # Copy the virtualenv (compute nodes may be offline), then make it match the lockfile.
 cp -r "$project_root/.venv" "$workdir/.venv"
-uv sync --frozen --directory "$workdir"
+if [[ -e /dev/kfd ]]; then
+    # AMD GPU (Nibi's MI300A): swap the CUDA plugin for ROCm. Fetches the ROCm wheels unless
+    # the uv cache has them. JAX_PLATFORMS makes a broken ROCm setup fail instead of
+    # silently running on the CPU.
+    uv sync --frozen --directory "$workdir" --no-group cuda --group rocm
+    export JAX_PLATFORMS=rocm
+    # MI300A's GPU memory is the node's RAM: grabbing 90% of it up front starves the other jobs.
+    export XLA_PYTHON_CLIENT_PREALLOCATE=false
+else
+    uv sync --frozen --directory "$workdir"
+fi
 # runs/ is gitignored, so the clone lacks it; point it at the shared results dir.
 ln -s "$(readlink -f "$project_root/runs")" "$workdir/runs"
 
