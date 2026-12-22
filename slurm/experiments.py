@@ -1023,6 +1023,145 @@ eigsuff_mbpo_faithful_walker = dataclasses.replace(
     description="MBPO faithfulness, Walker2d 100k: divergence fixes x true/learned x k x single/dual learner",
 )
 
+# Official MBPO interleaving: 1 real step, then 400 one-step model rollouts and 20 SAC
+# updates, the model retrained every 250 steps (block mode does all 250 steps' worth at once).
+_STEP = {"steps_per_rollout": 1, "sac.rollout_freq": 1, "sac.model_train_freq": 250}
+# Epinet elites: 7 index draws ranked on held-out rows, rollouts sample among the best 5.
+_E7 = {"model.elite_samples": 7, "model.num_elites": 5}
+
+
+def _faith_pe(label, **kv):
+    """MBPO's probabilistic ensemble (model:pe, official defaults) in place of the ENN."""
+    cfg = _faith(label, **kv)
+    ov = tuple((k, v) for k, v in cfg.overrides if not k.startswith("model."))
+    return dataclasses.replace(cfg, model="pe", overrides=ov)
+
+
+eigsuff_mbpo_faithful2_walker = dataclasses.replace(
+    eigsuff_mbpo_faithful_walker,
+    name="eigsuff_mbpo_faithful2_walker",
+    configs=(
+        _faith("mbpoF_true_k1_step", true=True, **_STEP),
+        _faith("mbpoF_R_k1_step", **_STEP),
+        _faith_pe("mbpoF_R_k1_pe"),
+        _faith_pe("mbpoF_R_k1_pe_step", **_STEP),
+        _faith("mbpoF_R_k1_e7", **_E7),
+        _faith("mbpoF_R_k1_e7_step", **_E7, **_STEP),
+    ),
+    description="MBPO faithfulness 2, Walker2d 100k: per-step interleaving x model "
+    "(ENN, MBPO's 7/5 probabilistic ensemble, epinet with 7 samples / 5 elites)",
+)
+
+# Faithfulness 3: every fix stacked. Code fixes since faithful2 (apply to any new run):
+# U[-1, 1] random phase (was tanh(+-1)), Walker obs-oracle reward from the mean of the
+# endpoint x-velocities, eval/episode_return (official first-episode eval). Here also:
+# no clipping of model next obs to the data range (official fake_env does none), and
+# 105k steps = the paper's 100k after its 5k initial exploration steps.
+_F3 = {"clip_obs_to_data": False, "max_steps": 105_000, "eval_first_episode": True}
+
+
+eigsuff_mbpo_faithful3_walker = dataclasses.replace(
+    eigsuff_mbpo_faithful_walker,
+    name="eigsuff_mbpo_faithful3_walker",
+    configs=(
+        _faith_pe("mbpoF3_pe_step", **_STEP, **_F3),
+        _faith_pe("mbpoF3_pe", **_F3),
+        _faith("mbpoF3_e7_step", **_E7, **_STEP, **_F3),
+        _faith("mbpoF3_true_k1_step", true=True, **_STEP, **_F3),
+    ),
+    description="MBPO faithfulness 3, Walker2d 105k: all fixes (per-step, PE or epinet "
+    "elites, no obs clip, U[-1,1] warm-up, 2-point reward oracle, first-episode eval)",
+)
+
+# Faithfulness 4: the epinet trained like MBPO's ensemble members (offline Walker test:
+# held-out D4RL medium/expert delta-obs MSE 0.50/0.75 -> 0.16/0.29; PE 0.10/0.11).
+# Gaussian head with pure NLL (beta 0) and PETS logvar bounds, half-size init, batch
+# 256, MBPO's early stopping (epochs until no >1% holdout gain for 5 epochs, restore
+# the best weights) on a fixed 20% holdout, no elites.
+_ENN_FIX = {"model.head": "gaussian", "model.beta_nll": 0.0, "model.logvar_bounds": True,
+            "model.init_scale": 0.5, "model.minibatch_size": 256,
+            "model.early_stop_patience": 5}
+
+_ENN_V2 = {**_ENN_FIX, "model.epinet_loc_only": True, "model.decouple_base": True,
+           "model.nll_scale": 2.0}
+
+eigsuff_mbpo_faithful4_walker = dataclasses.replace(
+    eigsuff_mbpo_faithful_walker,
+    name="eigsuff_mbpo_faithful4_walker",
+    configs=(
+        _faith("mbpoF4_ennfix_p1", **_ENN_FIX, **_F3),
+        _faith("mbpoF4_ennfix_p03", **_ENN_FIX, **{"model.prior_scale": 0.3}, **_F3),
+        _faith("mbpoF4_e7", **_E7, **_F3),
+        # v2 (appended: task ids stay stable). Offline Walker study: the base net
+        # trained on its own NLL (decouple_base), the epinet perturbing only the mean
+        # (epinet_loc_only), PETS NLL scale (nll_scale 2) -> one-sample expert error at
+        # 80k rows 0.082-0.095 vs PE 0.086; a small prior keeps samples accurate.
+        _faith("mbpoF4_ennv2_p01", **_ENN_V2, **{"model.prior_scale": 0.1}, **_F3),
+        _faith("mbpoF4_ennv2_p03", **_ENN_V2, **{"model.prior_scale": 0.3}, **_F3),
+    ),
+    description="MBPO faithfulness 4, Walker2d 105k, block updates, all fixes: epinet "
+    "trained like PE members (NLL, half init, MBPO early stopping; prior 1 / 0.3) vs the "
+    "old epinet with elites; compare mbpoF3_pe",
+)
+
+# Recipe suite: the epinet v2 recipe (prior 0.3; Walker 100k 2543 vs PE 2463) against
+# the previous epinet (7 index samples, 5 elites; Walker 1192) and MBPO's ensemble,
+# MBPO with R only, k = 1, block updates. Classic control at the eigsuff budgets and
+# settings; D4RL bodies at the faithful-3 settings with the official per-env target
+# entropy, from scratch (105k steps, 5000 random) and jumpstarted from medium-replay
+# (100k online steps, no random phase).
+_SUITE_MODELS = ("ennv2", "e7", "pe")
+_SUITE_TARGET_ENTROPY = {  # official MBPO examples/config/<env>/0.py
+    "D4RL-HalfCheetah": -3.0,
+    "D4RL-Hopper": -1.0,
+    "D4RL-Walker2d": -3.0,
+    "D4RL-Ant": -4.0,
+}
+_SUITE_MR = {
+    "D4RL-HalfCheetah": "d4rl:halfcheetah-medium-replay-v2",
+    "D4RL-Hopper": "d4rl:hopper-medium-replay-v2",
+    "D4RL-Walker2d": "d4rl:walker2d-medium-replay-v2",
+    "D4RL-Ant": "d4rl:ant-medium-replay-v2",
+}
+
+
+def _suite_arm(env, model, data=None):
+    label = f"suite_{model}_{'mr' if data else 'scratch'}"
+    if env in _SUITE_TARGET_ENTROPY:
+        kv = {**_F, **_SINGLE, **_F3, "sac.target_entropy": _SUITE_TARGET_ENTROPY[env]}
+        if data:
+            kv.update({"sac.random_steps": 0, "max_steps": 100_000})
+        cfg = _matrix_mbpo(env, "R", data, label, steps=_FAITH_STEPS, **kv)
+    else:
+        cfg = _matrix_mbpo(env, "R", None, label, steps=EIG_CLASSIC_STEPS[env])
+    if model == "pe":
+        ov = tuple((k, v) for k, v in cfg.overrides if not k.startswith("model."))
+        return dataclasses.replace(cfg, model="pe", overrides=ov)
+    extra = {**_ENN_V2, "model.prior_scale": 0.3} if model == "ennv2" else _E7
+    return dataclasses.replace(cfg, overrides=_with(cfg.overrides, **extra))
+
+
+eigsuff_recipe_suite = Experiment(
+    name="eigsuff_recipe_suite",
+    configs=tuple(
+        _suite_arm(env, model, data)
+        for env, datas in (
+            ("Pendulum-v1", (None,)),
+            ("MountainCarContinuous-v0", (None,)),
+            *((e, (None, _SUITE_MR[e])) for e in _SUITE_TARGET_ENTROPY),
+        )
+        for data in datas
+        for model in _SUITE_MODELS
+    ),
+    num_seeds=10,
+    seed_shards=2,
+    time_limit="12:00:00",
+    memory_gb=32,
+    vram_gb=8,
+    description="Epinet v2 recipe vs previous epinet vs PE, MBPO R: Pendulum, "
+    "MountainCarContinuous, D4RL HalfCheetah/Hopper/Walker2d/Ant x {scratch, medium-replay}",
+)
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -1249,5 +1388,9 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_tdmpc2_walker_utd,
         eigsuff_pets_walker,
         eigsuff_pets_horizon_walker,
+        eigsuff_mbpo_faithful2_walker,
+        eigsuff_mbpo_faithful3_walker,
+        eigsuff_mbpo_faithful4_walker,
+        eigsuff_recipe_suite,
     )
 }

@@ -378,6 +378,47 @@ class D4RLWalker2d(_D4RLHealthyLocomotion):
     healthy_angle = (-1.0, 1.0)
 
 
+class D4RLAnt(D4RLRemoteEnv):
+    """gym 0.21 Ant-v2 (D4RL ant-*-v2, in rlkit's NormalizedBoxEnv; ctrlrange is
+    [-1, 1], so actions are only clipped) with MBPO's truncated obs: [qpos[2:], qvel]
+    (27-D; the files' 84 contact-force dims are all zero under MuJoCo 2.x and are
+    dropped on load). reward = dx/dt + 1 - 0.5 |a|^2 (contact cost 0); terminates
+    unless 0.2 <= z <= 1.0 and the state is finite.
+
+    gym measures dx from the torso's xpos, which lags qpos by the last substep;
+    differencing qpos instead is unbiased (mean error 3e-7 per step on
+    ant_medium_replay-v2, 99th percentile 0.039) and telescopes to well under one
+    point per episode. Observations and terminals match the file exactly."""
+
+    frame_skip = 5
+    episode_length = 1000
+    normalized_box = True
+    obs_qpos_skip = 2  # obs drops root x and y
+
+    def __init__(self):
+        super().__init__(os.path.join(_D4RL_ASSETS, "ant_gym.xml"))
+
+    def _reset_qpos_qvel(self, key):
+        k_qpos, k_qvel = jax.random.split(key)
+        qpos = self._init_qpos + jax.random.uniform(
+            k_qpos, (self.nq,), minval=-0.1, maxval=0.1
+        )
+        qvel = self._init_qvel + 0.1 * jax.random.normal(k_qvel, (self.nv,))
+        return qpos, qvel
+
+    def _get_obs(self, qpos, qvel):
+        return jnp.concatenate([qpos[2:], qvel])
+
+    def _get_reward_terminated(self, state, next_state, action):
+        dx = jnp.sum(next_state.phys[:, 0] - state.phys[:, 0])
+        a = jnp.clip(action, -1.0, 1.0)
+        reward = dx / self.dt + 1.0 - 0.5 * jnp.sum(jnp.square(a))
+        qpos, qvel = self.qpos_qvel(next_state.phys, self.nq, self.nv)
+        finite = jnp.all(jnp.isfinite(jnp.concatenate([qpos, qvel])))
+        healthy = finite & (qpos[2] >= 0.2) & (qpos[2] <= 1.0)
+        return reward, ~healthy
+
+
 class D4RLHalfCheetahSinCos(D4RLHalfCheetah):
     """D4RL HalfCheetah with the root pitch angle as (sin, cos) instead of the raw,
     unbounded hinge angle: obs = [z, sin(th), joints(6), qvel(9), cos(th)] (18-D;
@@ -518,6 +559,7 @@ D4RL_ENVS = {
     "D4RL-HalfCheetah-SinCos": D4RLHalfCheetahSinCos,
     "D4RL-Hopper": D4RLHopper,
     "D4RL-Walker2d": D4RLWalker2d,
+    "D4RL-Ant": D4RLAnt,
     "D4RL-AntMaze-UMaze": D4RLAntMaze,
 }
 

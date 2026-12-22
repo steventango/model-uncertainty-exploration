@@ -69,6 +69,7 @@ def run_online(
     checkpoint_every=None,
     seed_dirs=(),
     offline=None,
+    eval_first_episode=False,
 ):
     """Each iteration: act in the real env, add to the buffer, update the agent.
 
@@ -133,7 +134,9 @@ def run_online(
     # With a jumpstart, update 0 was on the offline data alone.
     first_rollout_index = int(offline is not None)
 
-    batched_eval = evaluation.make_batched_evaluate_policy(eval_config, env)
+    batched_eval = evaluation.make_batched_evaluate_policy(
+        eval_config, env, first_episode=eval_first_episode
+    )
     key, eval_keys = vsplit(key)
     log_eval(
         loggers, batched_eval, agent.eval_policy(agent_state), env_params, eval_keys, 0
@@ -690,6 +693,7 @@ def main(args: Args):
             args.checkpoint_every,
             seed_dirs,
             offline,
+            eval_first_episode=args.eval_first_episode,
         )
 
     if args.offline or num_rollouts > 0:

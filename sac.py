@@ -139,8 +139,10 @@ class SACPolicy(nnx.Module):
     def __call__(self, obs):
         pi, mu = self.actor.dist(obs)
         if self.uniform:
-            sq = self.actor._squash()
-            lo, hi = sq.forward(-jnp.ones_like(mu)), sq.forward(jnp.ones_like(mu))
+            # the action space [shift - scale, shift + scale] (squash(+-1) would be
+            # tanh(+-1) = +-0.76 of it)
+            shift, scale = jnp.asarray(self.actor.shift), jnp.asarray(self.actor.scale)
+            lo, hi = jnp.broadcast_to(shift - scale, mu.shape), jnp.broadcast_to(shift + scale, mu.shape)
             pi = distrax.Independent(distrax.Uniform(lo, hi), 1)
         if self.deterministic:
             pi = distrax.Independent(

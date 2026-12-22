@@ -170,6 +170,15 @@ def d4rl_dataset_path(dataset: str) -> str:
     raise FileNotFoundError(f"No hdf5 for {dataset} in {data_dir}")
 
 
+ANT_OBS_DIM = 27
+
+
+def d4rl_obs(obs: np.ndarray) -> np.ndarray:
+    """D4RL Ant files store gym's 111-D obs; their 84 contact-force dims are all zero
+    under MuJoCo 2.x. Keep MBPO's truncated 27-D obs (``D4RL-Ant``)."""
+    return obs[..., :ANT_OBS_DIM] if obs.shape[-1] == 111 else obs
+
+
 def load_d4rl_transitions(dataset: str, exclude_heldout: int = 0) -> tuple:
     """Load a raw D4RL hdf5 file as flat transitions (same return as
     :func:`load_minari_transitions`), for the envs in ``environments.d4rl_remote``.
@@ -197,6 +206,8 @@ def load_d4rl_transitions(dataset: str, exclude_heldout: int = 0) -> tuple:
             if "next_observations" in h
             else None
         )
+    obs = d4rl_obs(obs)
+    next_obs = None if next_obs is None else d4rl_obs(next_obs)
     if exclude_heldout and next_obs is not None:
         from model_eval import heldout_indices
 
