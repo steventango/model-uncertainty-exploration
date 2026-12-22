@@ -1162,6 +1162,39 @@ eigsuff_recipe_suite = Experiment(
     "MountainCarContinuous, D4RL HalfCheetah/Hopper/Walker2d/Ant x {scratch, medium-replay}",
 )
 
+_FREEZE_FIXES = {  # three ways out of the v2 frozen-model failure (2026-12-22)
+    "delay": {"sac.model_after_random": True},  # official MBPO: first fit at 5000 rows
+    "beta05": {"model.beta_nll": 0.5},  # temper the 1/sigma^2 NLL gradient
+    "reinit": {"sac.model_reinit": True},  # no warm start: fit from init each retrain
+}
+
+
+def _freeze_fix_arm(env, fix):
+    cfg = _suite_arm(env, "ennv2")
+    return dataclasses.replace(
+        cfg,
+        label=f"fix_ennv2_{fix}_scratch",
+        overrides=_with(cfg.overrides, **_FREEZE_FIXES[fix]),
+    )
+
+
+# config i -> tasks 2i, 2i+1; variant-major: delay 0-7, beta05 8-15, reinit 16-23;
+# Ant (configs 3, 7, 11 -> tasks 6-7, 14-15, 22-23) OOMs packed at 8 GB.
+eigsuff_freeze_fix = Experiment(
+    name="eigsuff_freeze_fix",
+    configs=tuple(
+        _freeze_fix_arm(env, fix) for fix in _FREEZE_FIXES for env in _SUITE_TARGET_ENTROPY
+    ),
+    num_seeds=10,
+    seed_shards=2,
+    time_limit="12:00:00",
+    memory_gb=32,
+    vram_gb=8,
+    description="v2 epinet (prior 0.3) MBPO from scratch on D4RL HalfCheetah/Hopper/"
+    "Walker2d/Ant with each frozen-model fix: delayed first fit, beta-NLL 0.5, reinit",
+)
+
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -1249,5 +1282,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_mbpo_faithful3_walker,
         eigsuff_mbpo_faithful4_walker,
         eigsuff_recipe_suite,
+        eigsuff_freeze_fix,
     )
 }

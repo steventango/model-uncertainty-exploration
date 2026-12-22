@@ -251,6 +251,14 @@ class SACConfig:
     # MBPO's per-step interleaving: 1 real step, M*k model steps, G SAC updates,
     # the model retrained every 250 steps (SAC metrics are logged then too).
     model_train_freq: int = 0
+    # Official MBPO: the first model training waits until the random_steps rows are
+    # in (5000), not one retrain per model_train_freq during the random phase. An
+    # early-stopped model fit on ~250 rows is overconfident; the next retrain's NLL
+    # gradients then wreck it and every retrain rolls back (frozen model).
+    model_after_random: bool = False
+    # Reinitialise the model (weights and optimizer state, from this run's initial
+    # values) before every retrain instead of warm-starting from the last one.
+    model_reinit: bool = False
 
 
 @dataclass(frozen=True)

@@ -156,6 +156,10 @@ class MBPOAgent:
             predict_reward_terminated=False,
             **({"head": self.head} if self.head != "deterministic" else {}),
         )
+        if self.cfg.model_reinit:  # restored before every retrain
+            self._model_init = jax.tree.map(
+                jnp.copy, (nnx.state(models), nnx.state(model_train_state[0]))
+            )
         if self.val_data is not None:
             log_validation(
                 self.loggers, self._val_metrics, models, *self.val_data, 0, val_key
@@ -420,8 +424,15 @@ class MBPOAgent:
         train_due = not f or experience.latest is None or self._env_steps == 0 or (
             (self._env_steps + n_new) // f > self._env_steps // f
         )
+        if (cfg.model_after_random and experience.latest is not None
+                and self._env_steps + n_new < cfg.random_steps):
+            train_due = False
         if train_due:
             t0 = time.perf_counter()
+            if cfg.model_reinit:
+                m0, o0 = jax.tree.map(jnp.copy, self._model_init)
+                nnx.update(agent_state.models, m0)
+                nnx.update(agent_state.model_train_state[0], o0)
             history = self._train_model(
                 agent_state.models,
                 agent_state.model_train_state,
