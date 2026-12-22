@@ -393,6 +393,77 @@ classic_plan_every_cheap_model_long_variants = Experiment(
     ),
 )
 
+# compare OPAX and MUE on experiments where OPAX uses iCem
+# plus cartpole where OPAX did not run originally
+classic_opaxicem_mue_comparison = Experiment(
+    name="classic_opaxicem_mue_comparison",
+    configs=(
+        *sweep(
+            env=("CartPole-v1", "Pendulum-v1", "Acrobot-v1"),
+            label="opax_icem",
+            agent="opax",
+            max_steps=5000,
+        ),
+        *sweep(
+            env=("CartPole-v1", "Pendulum-v1", "Acrobot-v1"),
+            label="mue",
+            bonus="eig",
+            agent="model-based",
+            max_steps=5000,
+        ),
+    ),
+    time_limit="23:59:59",
+    description="Comparison of OPAX and MUE on OPAX' iCEM classic environments. No hyper sweep",
+)
+
+# compare OPAX and MUE on experiments where OPAX uses SAC (mountain car)
+# plus cartpole and acrobot where OPAX did not run originally
+classic_opaxsac_mue_comparison = Experiment(
+    name="classic_opaxsac_mue_comparison",
+    configs=(
+        *sweep(
+            env=(
+                "MountainCar-v0",
+                "MountainCarContinuous-v0",
+                "CartPole-v1",
+                "Acrobot-v1",
+            ),
+            label="opax_sac",
+            agent="opax",
+            opax__planner="sac",
+            max_steps=5000,
+        ),
+        *sweep(
+            env=(
+                "MountainCar-v0",
+                "MountainCarContinuous-v0",
+                "CartPole-v1",
+                "Acrobot-v1",
+            ),
+            label="mue",
+            bonus="eig",
+            agent="model-based",
+            max_steps=5000,
+        ),
+    ),
+    time_limit="23:59:59",
+    description="Comparison of OPAX and MUE on OPAX' SAC classic environments. No hyper sweep",
+)
+
+classic_opax = Experiment(
+    name="classic_opax",
+    configs=sweep(
+        env=CLASSIC_ENVS,
+        label="opax_h20",
+        agent="opax",
+        opax__horizon=20,
+    ),
+    description=(
+        "OPAX baseline (iCEM MPC, optimistic active exploration), horizon 20; "
+        "alpha/beta/mode/bonus do not apply to OPAX"
+    ),
+)
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -448,6 +519,9 @@ EXPERIMENTS: dict[str, Experiment] = {
         classic_plan_every_cheap_ppo_ent,
         classic_plan_every_cheap_model_long,
         classic_plan_every_cheap_model_long_variants,
+        classic_opax,
+        classic_opaxicem_mue_comparison,
+        classic_opaxsac_mue_comparison,
         small_experiment,
     )
 }

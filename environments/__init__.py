@@ -34,7 +34,9 @@ class MountainCarWrapper(StateReconstructionWrapper):
         return EnvState(position=obs[0], velocity=obs[1], time=time)
 
     def get_reward(self, state, action, next_state, terminated, params):
-        return jnp.array(-1.0)
+        # 0 at the goal (as Acrobot), so planners that ignore termination (OPAX)
+        # still see a reward signal; unchanged for agents that end episodes there.
+        return -1.0 * (1 - terminated)
 
 
 class NoisyMountainCarWrapper(StateReconstructionWrapper):
@@ -44,7 +46,8 @@ class NoisyMountainCarWrapper(StateReconstructionWrapper):
         return EnvState(position=obs[0], velocity=obs[1], time=time, noise=obs[2])
 
     def get_reward(self, state, action, next_state, terminated, params):
-        return jnp.array(-1.0)
+        # 0 at the goal, as MountainCarWrapper.
+        return -1.0 * (1 - terminated)
 
 
 class MountainCarContinuousWrapper(StateReconstructionWrapper):
