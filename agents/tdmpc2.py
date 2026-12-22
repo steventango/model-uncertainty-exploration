@@ -124,7 +124,8 @@ class TDMPC2Agent:
                 cfg, self.td, model_env, single, space.low, space.high
             )
         self._train_model = make_batched_train_model(
-            model_name, model_config["UPDATE_STEPS"], model_config["MINIBATCH_SIZE"]
+            model_name, model_config["UPDATE_STEPS"], model_config["MINIBATCH_SIZE"],
+            **({"config": model_config} if model_name == "pe" else {}),
         )
         self._val_metrics = validation.make_batched_validation_metrics()
         self._train_td = {}  # jitted per number of gradient steps

@@ -1338,6 +1338,41 @@ eigsuff_pets_horizon_walker = dataclasses.replace(
     description="PETS planner at horizons 5/10/15, with/without terminal Q, Walker2d 100k, R",
 )
 
+def _with_model(cfg, model, label):
+    """``cfg`` with the epinet v2 recipe (prior 0.3) or MBPO's ensemble (model:pe)."""
+    if model == "pe":
+        ov = tuple((k, v) for k, v in cfg.overrides if not k.startswith("model."))
+        return dataclasses.replace(cfg, model="pe", label=label, overrides=ov)
+    extra = {**_ENN_V2, "model.prior_scale": 0.3}
+    return dataclasses.replace(cfg, label=label, overrides=_with(cfg.overrides, **extra))
+
+
+def _planner_model_arms():
+    tdmpc2 = {r.label: r for r in _tdmpc2_arms("D4RL-Walker2d", 100_000)}
+    planners = {
+        "pets_q": {r.label: r for r in _pets_arms()}["pets_q_R"],
+        "tdmpc2": tdmpc2["tdmpc2_explicit_R_scratch"],
+    }
+    return tuple(
+        _with_model(cfg, model, f"{name}_{model}_R")
+        for name, cfg in planners.items()
+        for model in ("ennv2", "pe")
+    )
+
+
+# The planners of eigsuff_pets_walker / eigsuff_tdmpc2_walker on the fixed models
+# of eigsuff_mbpo_faithful4_walker / eigsuff_recipe_suite (MBPO Walker 100k: epinet
+# v2 2543, PE 2463, old epinet 1192). Also new since those runs: the 2-point
+# Walker reward oracle the planners score plans with.
+eigsuff_planner_models_walker = dataclasses.replace(
+    eigsuff_pets_walker,
+    name="eigsuff_planner_models_walker",
+    configs=_planner_model_arms(),
+    time_limit="24:00:00",  # PE + PETS: ~65 s per 250 steps on a 4090
+    description="PETS(+Q, H30) and TD-MPC2 explicit on the epinet v2 / PE models, "
+    "Walker2d 100k, R",
+)
+
 EXPERIMENTS: dict[str, Experiment] = {
     exp.name: exp
     for exp in (
@@ -1392,5 +1427,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_mbpo_faithful3_walker,
         eigsuff_mbpo_faithful4_walker,
         eigsuff_recipe_suite,
+        eigsuff_planner_models_walker,
     )
 }
