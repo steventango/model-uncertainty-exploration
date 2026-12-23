@@ -38,8 +38,10 @@ class PEModel(WorldModel):
         hidden_dim: int,
         num_layers: int,
         rngs: nnx.Rngs,
+        raw_targets: bool = False,
     ):
         super().__init__(in_features, obs_dim, act_dim, predict_reward_terminated=False)
+        self.raw_targets = raw_targets  # official: regress raw delta-obs (no output scaler)
         self.num_nets, self.num_elites, self.num_layers = num_nets, num_elites, num_layers
         dims = [in_features] + [hidden_dim] * num_layers + [2 * obs_dim]
         for i, (a, b) in enumerate(itertools.pairwise(dims)):
@@ -50,6 +52,12 @@ class PEModel(WorldModel):
         self.max_logvar = nnx.Param(jnp.full((obs_dim,), 0.5))
         self.min_logvar = nnx.Param(jnp.full((obs_dim,), -10.0))
         self.elites = nnx.Variable(jnp.arange(num_elites))
+
+    def update_stats(self, dataset, pointer):
+        super().update_stats(dataset, pointer)
+        if self.raw_targets:
+            self.delta_obs_mean[...] = jnp.zeros_like(self.delta_obs_mean[...])
+            self.delta_obs_std[...] = jnp.ones_like(self.delta_obs_std[...])
 
     # --- forward ---
 
@@ -226,7 +234,7 @@ def _make_batched_model(model_config, in_features, obs_dim, out_features, act_di
             in_features, obs_dim, act_dim,
             num_nets=model_config["NUM_NETS"], num_elites=model_config["NUM_ELITES"],
             hidden_dim=model_config["HIDDEN_DIM"], num_layers=model_config["NUM_LAYERS"],
-            rngs=nnx.Rngs(key),
+            rngs=nnx.Rngs(key), raw_targets=model_config.get("RAW_TARGETS", False),
         )
         params = nnx.state(m, nnx.Param)
         return m, PEOptState(optax.adam(model_config["LR"]).init(params))

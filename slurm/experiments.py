@@ -1272,6 +1272,22 @@ eigsuff_confirm_ln_b025 = dataclasses.replace(
 )
 
 
+def _pe_raw_arm(env):
+    """The suite's MBPO ensemble with raw delta-obs targets, as the official bnn.py."""
+    cfg = _suite_arm(env, "pe")
+    return dataclasses.replace(cfg, label="suite_pe_raw_scratch",
+                               overrides=_with(cfg.overrides, **{"model.raw_targets": True}))
+
+
+# Why is our MBPO below the paper's on Walker2d/Hopper? Walker 0-1, Hopper 2-3
+eigsuff_mbpo_gap = dataclasses.replace(
+    eigsuff_freeze_fix,
+    name="eigsuff_mbpo_gap",
+    configs=tuple(_pe_raw_arm(env) for env in ("D4RL-Walker2d", "D4RL-Hopper")),
+    description="MBPO ensemble with raw delta-obs targets (official), Walker2d/Hopper scratch",
+)
+
+
 def _sac_suite_arm(env):
     """Model-free SAC on the real env, the suite's budget (5000 random, 105k steps) and
     target entropy; standard 1 update per env step."""
@@ -1380,6 +1396,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_fix_eig,
         eigsuff_fix_eig_ln,
         eigsuff_eig_dual,
+        eigsuff_mbpo_gap,
         eigsuff_confirm_ln,
         eigsuff_confirm_ln_b025,
         eigsuff_sac_baseline,

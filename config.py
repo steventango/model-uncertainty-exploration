@@ -96,6 +96,9 @@ class PEConfig:
     # each member stops on its own patience instead of all stopping together.
     bootstrap: bool = True
     independent_stop: bool = False
+    # Official bnn.py regresses raw delta-obs (input scaler only); False: normalized
+    # delta-obs targets, so the holdout MSE and the elites weight every dim equally.
+    raw_targets: bool = False
 
 
 @dataclass(frozen=True)
