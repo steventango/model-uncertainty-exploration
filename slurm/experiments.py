@@ -1242,6 +1242,12 @@ eigsuff_confirm_ln = dataclasses.replace(
     configs=tuple(_freeze_fix_arm(env, "delay_ln") for env in _SUITE_TARGET_ENTROPY),
     description="Confirmation on fresh seeds: v2 epinet + delayed first fit + layer norm",
 )
+eigsuff_confirm_ln_b025 = dataclasses.replace(
+    eigsuff_confirm_ln,
+    name="eigsuff_confirm_ln_b025",
+    configs=tuple(_freeze_fix_arm(env, "delay_ln_b025") for env in _SUITE_TARGET_ENTROPY),
+    description="Confirmation on fresh seeds: delayed first fit + layer norm + beta-NLL 0.25",
+)
 
 
 def _sac_suite_arm(env):
@@ -1352,6 +1358,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_fix_eig,
         eigsuff_fix_eig_ln,
         eigsuff_confirm_ln,
+        eigsuff_confirm_ln_b025,
         eigsuff_sac_baseline,
     )
 }
