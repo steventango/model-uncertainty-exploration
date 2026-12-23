@@ -1174,6 +1174,8 @@ _FREEZE_FIXES = {  # three ways out of the v2 frozen-model failure (2026-12-22)
     # round 3: on delay_ln
     "delay_ln_b025": {"sac.model_after_random": True, "model.use_layer_norm": True,
                       "model.beta_nll": 0.25},
+    "delay_ln_b05": {"sac.model_after_random": True, "model.use_layer_norm": True,
+                     "model.beta_nll": 0.5},
 }
 
 
@@ -1187,7 +1189,8 @@ def _freeze_fix_arm(env, fix):
 
 
 # config i -> tasks 2i, 2i+1; variant-major: delay 0-7, beta05 8-15, reinit 16-23,
-# both 24-31, delay_b025 32-39, delay_reinit 40-47, delay_ln 48-55, delay_ln_b025 56-63;
+# both 24-31, delay_b025 32-39, delay_reinit 40-47, delay_ln 48-55, delay_ln_b025 56-63,
+# delay_ln_b05 64-71;
 # Ant (tasks 6-7, 14-15, ... every 8th pair) OOMs packed at 8 GB.
 eigsuff_freeze_fix = Experiment(
     name="eigsuff_freeze_fix",
