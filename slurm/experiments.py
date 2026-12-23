@@ -1331,6 +1331,17 @@ eigsuff_mbpo_ksched = dataclasses.replace(
 )
 
 
+# Ant's k=25 model buffer: 5 seeds/process OOM'd at 40 GB (51 GB in/out args); 2 seeds.
+# tasks (10 shards of 2 seeds): PE Ant 0-9, epinet Ant 10-19
+eigsuff_mbpo_ksched_ant = dataclasses.replace(
+    eigsuff_mbpo_ksched,
+    name="eigsuff_mbpo_ksched_ant",
+    configs=tuple(_k_schedule_arm("D4RL-Ant", m) for m in ("pe", "epinet")),
+    num_seeds=2,
+    seed_shards=10,
+)
+
+
 def _sac_suite_arm(env):
     """Model-free SAC on the real env, the suite's budget (5000 random, 105k steps) and
     target entropy; standard 1 update per env step."""
@@ -1442,6 +1453,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_mbpo_gap,
         eigsuff_mbpo_k,
         eigsuff_mbpo_ksched,
+        eigsuff_mbpo_ksched_ant,
         eigsuff_confirm_ln,
         eigsuff_confirm_ln_b025,
         eigsuff_sac_baseline,
