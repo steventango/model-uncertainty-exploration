@@ -1166,6 +1166,7 @@ _FREEZE_FIXES = {  # three ways out of the v2 frozen-model failure (2026-12-22)
     "delay": {"sac.model_after_random": True},  # official MBPO: first fit at 5000 rows
     "beta05": {"model.beta_nll": 0.5},  # temper the 1/sigma^2 NLL gradient
     "reinit": {"sac.model_reinit": True},  # no warm start: fit from init each retrain
+    "both": {"sac.model_after_random": True, "model.beta_nll": 0.5},  # delay + beta05
 }
 
 
@@ -1178,8 +1179,9 @@ def _freeze_fix_arm(env, fix):
     )
 
 
-# config i -> tasks 2i, 2i+1; variant-major: delay 0-7, beta05 8-15, reinit 16-23;
-# Ant (configs 3, 7, 11 -> tasks 6-7, 14-15, 22-23) OOMs packed at 8 GB.
+# config i -> tasks 2i, 2i+1; variant-major: delay 0-7, beta05 8-15, reinit 16-23,
+# both 24-31;
+# Ant (configs 3, 7, 11, 15 -> tasks 6-7, 14-15, 22-23, 30-31) OOMs packed at 8 GB.
 eigsuff_freeze_fix = Experiment(
     name="eigsuff_freeze_fix",
     configs=tuple(
