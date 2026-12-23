@@ -1197,6 +1197,40 @@ eigsuff_freeze_fix = Experiment(
 )
 
 
+def _fix_eig_arm(env, beta):
+    """The combined fix (delayed first fit + beta-NLL 0.5) with R + beta * EIG as the
+    SAC reward; one learner, so the evaluated policy is the optimistic one."""
+    cfg = _freeze_fix_arm(env, "both")
+    return dataclasses.replace(cfg, beta=beta, label=f"fix_ennv2_both_REIG{beta:g}_scratch")
+
+
+# config i -> tasks 2i, 2i+1: beta 0.1 tasks 0-7, beta 1 tasks 8-15; Ant = 6-7, 14-15
+eigsuff_fix_eig = dataclasses.replace(
+    eigsuff_freeze_fix,
+    name="eigsuff_fix_eig",
+    configs=tuple(_fix_eig_arm(env, b) for b in (0.1, 1.0) for env in _SUITE_TARGET_ENTROPY),
+    description="Does EIG help the fixed v2 epinet? MBPO R + beta*EIG, beta 0.1 / 1, "
+    "D4RL HalfCheetah/Hopper/Walker2d/Ant from scratch",
+)
+
+
+def _sac_suite_arm(env):
+    """Model-free SAC on the real env, the suite's budget (5000 random, 105k steps) and
+    target entropy; standard 1 update per env step."""
+    return _matrix_sac(
+        env, "sac_real", random_steps=5000, online_steps=105_000,  # random steps count
+        sac_target_entropy=_SUITE_TARGET_ENTROPY[env],
+    )
+
+
+eigsuff_sac_baseline = dataclasses.replace(
+    eigsuff_freeze_fix,
+    name="eigsuff_sac_baseline",
+    configs=tuple(_sac_suite_arm(env) for env in _SUITE_TARGET_ENTROPY),
+    description="Model-free SAC baseline for the suite, D4RL HalfCheetah/Hopper/Walker2d/Ant",
+)
+
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -1285,5 +1319,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_mbpo_faithful4_walker,
         eigsuff_recipe_suite,
         eigsuff_freeze_fix,
+        eigsuff_fix_eig,
+        eigsuff_sac_baseline,
     )
 }
