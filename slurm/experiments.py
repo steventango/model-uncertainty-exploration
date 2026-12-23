@@ -1236,6 +1236,26 @@ eigsuff_fix_eig_ln = dataclasses.replace(
     description="Does EIG help the delayed fit + layer norm epinet? MBPO R + beta*EIG",
 )
 
+def _fix_eig_dual_arm(env, beta, fix="delay_ln_b025"):
+    """EIG that acts: the explore learner (R + beta * EIG) collects every episode
+    (explore_every 1); the eval learner (R) trains on the same data and is evaluated.
+    The _SINGLE suite setting made the eval learner collect, so EIG never acted."""
+    cfg = _fix_eig_arm(env, beta, fix)
+    return dataclasses.replace(
+        cfg, label=cfg.label.replace("_scratch", "_dual_scratch"),
+        overrides=_with(cfg.overrides, **{"sac.explore_every": 1}),
+    )
+
+
+# beta 0.1 tasks 0-7, beta 1 tasks 8-15; Ant 6-7, 14-15
+eigsuff_eig_dual = dataclasses.replace(
+    eigsuff_fix_eig,
+    name="eigsuff_eig_dual",
+    configs=tuple(_fix_eig_dual_arm(env, b) for b in (0.1, 1.0) for env in _SUITE_TARGET_ENTROPY),
+    description="EIG that collects the data: explore learner R + beta*EIG, eval learner R, "
+    "on delayed fit + layer norm + beta-NLL 0.25",
+)
+
 # Fresh seeds (100-119) for the arm picked after looking at results; tasks 0-7, Ant 6-7
 eigsuff_confirm_ln = dataclasses.replace(
     eigsuff_freeze_fix,
@@ -1359,6 +1379,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_freeze_fix,
         eigsuff_fix_eig,
         eigsuff_fix_eig_ln,
+        eigsuff_eig_dual,
         eigsuff_confirm_ln,
         eigsuff_confirm_ln_b025,
         eigsuff_sac_baseline,
