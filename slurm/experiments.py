@@ -1288,6 +1288,26 @@ eigsuff_mbpo_gap = dataclasses.replace(
 )
 
 
+def _pe_k_arm(env, k):
+    """Suite ensemble with a fixed rollout length k; 400 rollout starts per step as
+    official (rollout_batch_size 100k per 250 steps), so the model buffer grows with k."""
+    cfg = _suite_arm(env, "pe")
+    return dataclasses.replace(cfg, label=f"suite_pe_k{k}_scratch",
+                               overrides=_with(cfg.overrides, **{"sac.rollout_length": k}))
+
+
+# Official rollout_schedule: Hopper k 1->15 (epochs 20-150), Ant 1->25 (20-100), Walker 1.
+# Fixed-k stand-ins; tasks: Hopper k3 0-1, k10 2-3, Ant k5 4-5, k15 6-7, Walker k3 8-9
+eigsuff_mbpo_k = dataclasses.replace(
+    eigsuff_freeze_fix,
+    name="eigsuff_mbpo_k",
+    configs=(_pe_k_arm("D4RL-Hopper", 3), _pe_k_arm("D4RL-Hopper", 10),
+             _pe_k_arm("D4RL-Ant", 5), _pe_k_arm("D4RL-Ant", 15),
+             _pe_k_arm("D4RL-Walker2d", 3)),
+    description="MBPO ensemble, fixed rollout length k (official uses a k schedule on Hopper/Ant)",
+)
+
+
 def _sac_suite_arm(env):
     """Model-free SAC on the real env, the suite's budget (5000 random, 105k steps) and
     target entropy; standard 1 update per env step."""
@@ -1397,6 +1417,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_fix_eig_ln,
         eigsuff_eig_dual,
         eigsuff_mbpo_gap,
+        eigsuff_mbpo_k,
         eigsuff_confirm_ln,
         eigsuff_confirm_ln_b025,
         eigsuff_sac_baseline,
