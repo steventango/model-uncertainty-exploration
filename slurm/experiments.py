@@ -1171,6 +1171,9 @@ _FREEZE_FIXES = {  # three ways out of the v2 frozen-model failure (2026-12-22)
     "delay_b025": {"sac.model_after_random": True, "model.beta_nll": 0.25},
     "delay_reinit": {"sac.model_after_random": True, "sac.model_reinit": True},
     "delay_ln": {"sac.model_after_random": True, "model.use_layer_norm": True},
+    # round 3: on delay_ln
+    "delay_ln_b025": {"sac.model_after_random": True, "model.use_layer_norm": True,
+                      "model.beta_nll": 0.25},
 }
 
 
@@ -1184,7 +1187,7 @@ def _freeze_fix_arm(env, fix):
 
 
 # config i -> tasks 2i, 2i+1; variant-major: delay 0-7, beta05 8-15, reinit 16-23,
-# both 24-31, delay_b025 32-39, delay_reinit 40-47, delay_ln 48-55;
+# both 24-31, delay_b025 32-39, delay_reinit 40-47, delay_ln 48-55, delay_ln_b025 56-63;
 # Ant (tasks 6-7, 14-15, ... every 8th pair) OOMs packed at 8 GB.
 eigsuff_freeze_fix = Experiment(
     name="eigsuff_freeze_fix",
@@ -1201,11 +1204,11 @@ eigsuff_freeze_fix = Experiment(
 )
 
 
-def _fix_eig_arm(env, beta):
-    """The combined fix (delayed first fit + beta-NLL 0.5) with R + beta * EIG as the
-    SAC reward; one learner, so the evaluated policy is the optimistic one."""
-    cfg = _freeze_fix_arm(env, "both")
-    return dataclasses.replace(cfg, beta=beta, label=f"fix_ennv2_both_REIG{beta:g}_scratch")
+def _fix_eig_arm(env, beta, fix="both"):
+    """A frozen-model fix with R + beta * EIG as the SAC reward; one learner, so the
+    evaluated policy is the optimistic one."""
+    cfg = _freeze_fix_arm(env, fix)
+    return dataclasses.replace(cfg, beta=beta, label=f"fix_ennv2_{fix}_REIG{beta:g}_scratch")
 
 
 # config i -> tasks 2i, 2i+1: beta 0.1 tasks 0-7, beta 1 tasks 8-15; Ant = 6-7, 14-15
@@ -1215,6 +1218,26 @@ eigsuff_fix_eig = dataclasses.replace(
     configs=tuple(_fix_eig_arm(env, b) for b in (0.1, 1.0) for env in _SUITE_TARGET_ENTROPY),
     description="Does EIG help the fixed v2 epinet? MBPO R + beta*EIG, beta 0.1 / 1, "
     "D4RL HalfCheetah/Hopper/Walker2d/Ant from scratch",
+)
+
+
+# EIG on the delayed fit + layer norm model: beta 0.1 tasks 0-7, beta 1 tasks 8-15
+eigsuff_fix_eig_ln = dataclasses.replace(
+    eigsuff_fix_eig,
+    name="eigsuff_fix_eig_ln",
+    configs=tuple(
+        _fix_eig_arm(env, b, "delay_ln") for b in (0.1, 1.0) for env in _SUITE_TARGET_ENTROPY
+    ),
+    description="Does EIG help the delayed fit + layer norm epinet? MBPO R + beta*EIG",
+)
+
+# Fresh seeds (100-119) for the arm picked after looking at results; tasks 0-7, Ant 6-7
+eigsuff_confirm_ln = dataclasses.replace(
+    eigsuff_freeze_fix,
+    name="eigsuff_confirm_ln",
+    base_seed=100,
+    configs=tuple(_freeze_fix_arm(env, "delay_ln") for env in _SUITE_TARGET_ENTROPY),
+    description="Confirmation on fresh seeds: v2 epinet + delayed first fit + layer norm",
 )
 
 
@@ -1324,6 +1347,8 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_recipe_suite,
         eigsuff_freeze_fix,
         eigsuff_fix_eig,
+        eigsuff_fix_eig_ln,
+        eigsuff_confirm_ln,
         eigsuff_sac_baseline,
     )
 }
