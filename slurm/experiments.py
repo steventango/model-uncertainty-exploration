@@ -1308,6 +1308,29 @@ eigsuff_mbpo_k = dataclasses.replace(
 )
 
 
+_ROLLOUT_SCHEDULE = {"D4RL-Hopper": (20, 150, 1, 15), "D4RL-Ant": (20, 100, 1, 25)}
+
+
+def _k_schedule_arm(env, model):
+    """Official MBPO rollout_schedule (examples/config/<env>/0.py) on a suite arm."""
+    cfg = _suite_arm(env, "pe") if model == "pe" else _freeze_fix_arm(env, "delay_ln_b025")
+    return dataclasses.replace(
+        cfg, label=cfg.label.replace("_scratch", "_ksched_scratch"),
+        overrides=_with(cfg.overrides, **{"sac.rollout_schedule": _ROLLOUT_SCHEDULE[env]}),
+    )
+
+
+# tasks (4 shards of 5 seeds): PE Hopper 0-3, PE Ant 4-7, epinet Hopper 8-11, Ant 12-15
+eigsuff_mbpo_ksched = dataclasses.replace(
+    eigsuff_freeze_fix,
+    name="eigsuff_mbpo_ksched",
+    configs=tuple(_k_schedule_arm(env, m) for m in ("pe", "epinet") for env in _ROLLOUT_SCHEDULE),
+    num_seeds=5,  # the model buffer holds up to M * 25 * 1000 rows (Ant): 5 seeds/process
+    seed_shards=4,
+    description="Official MBPO rollout-length schedule on Hopper/Ant: ensemble and our epinet",
+)
+
+
 def _sac_suite_arm(env):
     """Model-free SAC on the real env, the suite's budget (5000 random, 105k steps) and
     target entropy; standard 1 update per env step."""
@@ -1418,6 +1441,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         eigsuff_eig_dual,
         eigsuff_mbpo_gap,
         eigsuff_mbpo_k,
+        eigsuff_mbpo_ksched,
         eigsuff_confirm_ln,
         eigsuff_confirm_ln_b025,
         eigsuff_sac_baseline,

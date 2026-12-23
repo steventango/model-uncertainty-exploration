@@ -176,6 +176,10 @@ class SACConfig:
     init_alpha: float = 1.0
     target_entropy: float | None = None  # None: -action_dim
     rollout_length: int = 1  # k
+    # Official MBPO rollout_schedule (min_epoch, max_epoch, min_k, max_k): k grows
+    # linearly from min_k to max_k over epochs (1000 env steps, counted from the end of
+    # random_steps), int() as _set_rollout_length. None: fixed rollout_length.
+    rollout_schedule: tuple[int, int, int, int] | None = None
     rollouts_per_step: int = 400  # M, model rollouts per real-env step
     rollout_freq: int = 250  # real-env steps between model-rollout batches
     # Rollouts computed per chunk (0: all rollouts_per_step * rollout_freq at

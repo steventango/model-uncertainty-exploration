@@ -129,10 +129,10 @@ class MBPOAgent:
         # SAC acts in the env's units: its tanh output alone only spans [-1, 1],
         # half of Pendulum's torque range.
         self.sac = SAC(sac_config, obs_dim, act_dim, space.low, space.high)
+        k_max = (sac_config.rollout_schedule[3] if sac_config.rollout_schedule
+                 else sac_config.rollout_length)
         self.capacity = (
-            sac_config.rollouts_per_step
-            * sac_config.rollout_length
-            * sac_config.model_retain_steps
+            sac_config.rollouts_per_step * k_max * sac_config.model_retain_steps
         )
         self._train_model = make_batched_train_model(
             model_name, model_config["UPDATE_STEPS"], model_config["MINIBATCH_SIZE"],
@@ -205,8 +205,20 @@ class MBPOAgent:
 
     # --- training ----------------------------------------------------------
 
-    def _make_train_sac(self, n_chunks: int, train_actor: bool = True):
+    def rollout_length(self) -> int:
+        """k now: fixed, or MBPO's schedule by epoch (1000 steps after random_steps)."""
+        cfg = self.cfg
+        if not cfg.rollout_schedule:
+            return cfg.rollout_length
+        e0, e1, k0, k1 = cfg.rollout_schedule
+        epoch = max(0, self._env_steps - cfg.random_steps) // 1000
+        if epoch <= e0:
+            return int(k0)
+        return int(min((epoch - e0) / (e1 - e0), 1) * (k1 - k0) + k0)
+
+    def _make_train_sac(self, n_chunks: int, train_actor: bool = True, k: int | None = None):
         cfg, sac, me = self.cfg, self.sac, self.model_env
+        k = cfg.rollout_length if k is None else k
         M = cfg.rollouts_per_step * cfg.rollout_freq
         steps_per_chunk = cfg.updates_per_step * cfg.rollout_freq
         n_real = int(round(cfg.batch_size * cfg.real_ratio))
@@ -271,7 +283,7 @@ class MBPOAgent:
                         tr = (state.obs, a, r, next_obs, done)
                         return (nstate, alive & ~term), tr
 
-                    keys = jax.random.split(key, cfg.rollout_length)
+                    keys = jax.random.split(key, k)
                     return jax.lax.scan(step, (state, jnp.bool_(True)), keys)[1]
 
                 keys = jax.random.split(k_roll, M)
@@ -289,7 +301,7 @@ class MBPOAgent:
                 else:
                     tr = jax.vmap(one)(obs0, sim0, keys)  # (M, k, ...)
                 tr = jax.tree.map(lambda x: x.reshape((-1,) + x.shape[2:]), tr)
-                n = M * cfg.rollout_length
+                n = M * k
                 pos = (mbuf.ptr + jnp.arange(n)) % self.capacity
                 fields = [
                     getattr(mbuf, f).at[pos].set(v)
@@ -326,7 +338,14 @@ class MBPOAgent:
 
             def grad_step(mbuf, sac_state, key):
                 k_m, k_r, k_u = jax.random.split(key, 3)
-                idx = jax.random.randint(k_m, (n_model,), 0, mbuf.count)
+                if cfg.rollout_schedule:  # official pool holds M * k * retain: newest only
+                    n_eff = jnp.minimum(
+                        mbuf.count, cfg.rollouts_per_step * k * cfg.model_retain_steps
+                    )
+                    back = jax.random.randint(k_m, (n_model,), 0, n_eff)
+                    idx = (mbuf.ptr - 1 - back) % self.capacity
+                else:
+                    idx = jax.random.randint(k_m, (n_model,), 0, mbuf.count)
                 mb = (
                     mbuf.obs[idx],
                     mbuf.action[idx],
@@ -556,9 +575,13 @@ class MBPOAgent:
         online = experience.latest is not None
         train_actor = not (online and self._online_updates < cfg.critic_warmup)
         self._online_updates += int(online)
-        fn_key = (n_chunks, train_actor)
-        if fn_key not in self._train_sac:
-            self._train_sac[fn_key] = self._make_train_sac(n_chunks, train_actor)
+        k = self.rollout_length()
+        if cfg.rollout_schedule and online:
+            for logger in self.loggers:
+                logger.log_scalar("sac/rollout_length", k, self._env_steps)
+        fn_key = (n_chunks, train_actor, k)
+        if fn_key not in self._train_sac:  # recompiles when the scheduled k changes
+            self._train_sac[fn_key] = self._make_train_sac(n_chunks, train_actor, k)
         n_seeds = jax.tree.leaves(sac_state)[0].shape[0]
         alpha_div = jnp.ones((n_seeds, 2))
         beta_mul = jnp.ones((n_seeds, 2))
