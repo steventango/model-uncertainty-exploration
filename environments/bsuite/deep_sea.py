@@ -1,5 +1,6 @@
 import jax
 import jax.numpy as jnp
+import numpy as np
 from flax import struct
 from gymnax.environments import spaces
 from gymnax.environments.bsuite.deep_sea import DeepSea as GymnaxDeepSea
@@ -23,6 +24,7 @@ class DeepSea(GymnaxDeepSea):
             jnp.full((size, size), -1).at[rows, cols].set(rows * (rows + 1) // 2 + cols)
         )
         self.n_states = size * (size + 1) // 2
+        self.coverage_mask = np.tri(size, dtype=bool)
 
     def params_for_seed(self, seed) -> EnvParams:
         return EnvParams(
@@ -49,6 +51,9 @@ class DeepSea(GymnaxDeepSea):
         return jnp.where(self.is_terminated(state, params), 0, state_index).astype(
             jnp.int32
         )
+
+    def coverage_bin(self, obs) -> jax.Array:
+        return jnp.stack([self.state_rows[obs], self.state_columns[obs]])
 
     def observation_space(self, params) -> spaces.Discrete:
         return spaces.Discrete(self.n_states)

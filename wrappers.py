@@ -138,6 +138,58 @@ class LogWrapper(GymnaxWrapper):
         return obs, state, reward, terminated, truncated, info
 
 
+@struct.dataclass
+class EpisodeRecordState:
+    env_state: environment.EnvState
+    next_obs: chex.Array  # the first observation of the next episode, if done
+    done: bool
+    episode_index: float
+
+
+class EpisodeRecordWrapper(GymnaxWrapper):
+    """Observe every state of an episode, spending one step on each reset.
+
+    Observations carry episode boundary flags and `episode_index`, a uniform draw
+    that is fixed within an episode.
+    """
+
+    def _observe(self, obs, index, is_first, is_last, is_terminal):
+        return {
+            "obs": obs,
+            "episode_index": index,
+            "is_first": jnp.asarray(is_first),
+            "is_last": jnp.asarray(is_last),
+            "is_terminal": jnp.asarray(is_terminal),
+        }
+
+    def reset(self, key, params=None):
+        key, index_key = jax.random.split(key)
+        obs, env_state = self._env.reset(key, params)
+        index = jax.random.uniform(index_key)
+        state = EpisodeRecordState(env_state, obs, jnp.asarray(False), index)
+        return self._observe(obs, index, True, False, False), state
+
+    def step(self, key, state, action, params=None):
+        key, index_key = jax.random.split(key)
+        next_obs, env_state, reward, terminated, truncated, info = self._env.step(
+            key, state.env_state, action, params
+        )
+        resetting = state.done
+        env_state, obs = jax.tree.map(
+            partial(jnp.where, resetting),
+            (state.env_state, state.next_obs),
+            (env_state, info["final_observation"]),
+        )
+        terminated, truncated = terminated & ~resetting, truncated & ~resetting
+        done = terminated | truncated
+        index = jnp.where(resetting, jax.random.uniform(index_key), state.episode_index)
+        obs = self._observe(obs, index, resetting, done, terminated)
+        state = EpisodeRecordState(env_state, next_obs, done, index)
+        info = {**info, "final_observation": obs}
+        reward = jnp.where(resetting, 0.0, reward)
+        return obs, state, reward, terminated, truncated, info
+
+
 class BraxGymnaxWrapper:
     def __init__(self, env_name, backend="positional", episode_length=1000):
         env = envs.get_environment(env_name=env_name, backend=backend)
