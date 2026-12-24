@@ -88,8 +88,9 @@ def test_no_completed_episode_scores_zero():
     np.testing.assert_array_equal(_evaluate([0.0], num_steps=HORIZON - 1), [0.0])
 
 
-# Each eval env restarts after an episode ends and is cut off at HORIZON steps, so
-# extra short episodes are counted while the long ones that follow them are not.
+# Each eval env restarts after an episode ends and is cut off at HORIZON steps.
+# Counting every completed episode would add extra short ones but not the long ones
+# that follow them, so only each env's first episode may count.
 # The sampling error of 2000 envs is about 1%.
 @pytest.mark.parametrize("p_short", [0.2, 0.5, 0.8])
 def test_mean_return_is_the_expected_episode_return(p_short):
