@@ -6,10 +6,7 @@ from ppo import make_rollout
 
 
 def evaluate_policy(eval_config, env, env_params, rollout_fn, eval_train_state, rng):
-    """Roll out the policy and return the mean return of each env's first episode.
-
-    Uses masked-mean (not boolean indexing) so it is vmap-safe.
-    """
+    """Roll out the policy and return the mean return of each env's first episode."""
     rng, _rng = jax.random.split(rng)
     reset_rng = jax.random.split(_rng, eval_config["NUM_ENVS"])
     obsv, env_state = env.reset(reset_rng, env_params)
@@ -18,12 +15,9 @@ def evaluate_policy(eval_config, env, env_params, rollout_fn, eval_train_state, 
     _, traj_batch = rollout_fn(runner_state)
     done = traj_batch.info["returned_episode"]
     returns = traj_batch.info["returned_episode_returns"]
-    episodes_done = jnp.cumsum(done, axis=0)
-    first_done = done & (episodes_done == 1)
-    # Guard against NaN when no episode completed (done all-False): the masked
-    # mean is then 0/0 = NaN, so fall back to 0.0 in that case.
-    mean_return = jnp.mean(returns, where=first_done)
-    return jnp.where(jnp.any(done), mean_return, 0.0)
+    first_done = jnp.argmax(done, axis=0)
+    first_returns = returns[first_done, jnp.arange(eval_config["NUM_ENVS"])]
+    return jnp.mean(first_returns)
 
 
 def make_batched_evaluate_policy(eval_config, env):
