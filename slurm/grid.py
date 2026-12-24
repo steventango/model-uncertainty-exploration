@@ -248,28 +248,48 @@ def sweep(
     """
 
     def _axis(v: object) -> tuple:
-        return tuple(v) if isinstance(v, (list, tuple)) else (v,)  # type: ignore[arg-type]
+        if isinstance(v, (list, tuple)):
+            return tuple(v)
+        return (v,)
 
-    base_axes: dict[str, tuple] = {
-        "env": _axis(env),
-        "alpha": _axis(alpha),
-        "beta": _axis(beta),
-        "mode": _axis(mode),
-        "bonus": _axis(bonus),
-        "predict_reward_terminated": _axis(predict_reward_terminated),
-        "model": _axis(model),
-        "label": _axis(label),
-    }
-
-    ov_keys: list[str] = [k.replace("__", ".", 1) for k in override_axes]
-    ov_axes: list[tuple] = [_axis(v) for v in override_axes.values()]
+    ov_keys = [k.replace("__", ".", 1) for k in override_axes]
+    ov_axes = [_axis(v) for v in override_axes.values()]
 
     configs: list[RunConfig] = []
-    n_base = len(base_axes)
-    for combo in product(*base_axes.values(), *ov_axes):
-        base_vals = dict(zip(base_axes.keys(), combo[:n_base]))
-        ov_pairs = tuple(zip(ov_keys, combo[n_base:]))
-        configs.append(RunConfig(**base_vals, overrides=ov_pairs))  # type: ignore[arg-type]
+    for (
+        env_v,
+        alpha_v,
+        beta_v,
+        mode_v,
+        bonus_v,
+        predict_v,
+        model_v,
+        label_v,
+        *ov_vals,
+    ) in product(
+        _axis(env),
+        _axis(alpha),
+        _axis(beta),
+        _axis(mode),
+        _axis(bonus),
+        _axis(predict_reward_terminated),
+        _axis(model),
+        _axis(label),
+        *ov_axes,
+    ):
+        configs.append(
+            RunConfig(
+                env=env_v,
+                alpha=alpha_v,
+                beta=beta_v,
+                mode=mode_v,
+                bonus=bonus_v,
+                predict_reward_terminated=predict_v,
+                model=model_v,
+                label=label_v,
+                overrides=tuple(zip(ov_keys, ov_vals, strict=True)),
+            )
+        )
 
     return tuple(configs)
 
