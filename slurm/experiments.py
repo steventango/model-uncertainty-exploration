@@ -431,6 +431,62 @@ small_experiment = Experiment(
     ),
 )
 
+DEVOTE_FIG5_ENVS = {
+    "DeepSea-50": {"max_steps": 500_000, "steps_per_rollout": 8},
+    "PointMaze-largespiral": {
+        "max_steps": 2_500_000,
+        "steps_per_rollout": 1,
+        "num_envs": 32,
+        "buffer_size": 1_000_000,
+        # The length scale of Fig. 5; the released args have 2.5.
+        "devote__length_scale": 1.0,
+    },
+    "cheetah-run": {
+        "max_steps": 2_500_000,
+        "steps_per_rollout": 1,
+        "num_envs": 32,
+        "buffer_size": 1_000_000,
+    },
+}
+
+
+def _devote_fig5(methods, **seeds) -> tuple[RunConfig, ...]:
+    return tuple(
+        config
+        for method in methods
+        for env, settings in DEVOTE_FIG5_ENVS.items()
+        for config in sweep(
+            env=env,
+            label=method,
+            solver="devote",
+            model_free=True,
+            log_coverage=True,
+            eval_every=settings["max_steps"],
+            devote__method=method,
+            **settings,
+            **seeds,
+        )
+    )
+
+
+devote_fig5 = Experiment(
+    name="devote_fig5",
+    configs=_devote_fig5(("devote", "ts"), seed=tuple(range(5))),
+    num_seeds=1,
+    time_limit="8:00:00",
+    vram_gb=40,
+    description="DEVOTE Fig. 5 coverage; 8-head methods, one seed per task",
+)
+
+devote_fig5_baselines = Experiment(
+    name="devote_fig5_baselines",
+    configs=_devote_fig5(("sac", "sombrl", "rnd")),
+    num_seeds=5,
+    time_limit="8:00:00",
+    vram_gb=40,
+    description="DEVOTE Fig. 5 coverage; single-head methods",
+)
+
 EXPERIMENTS: dict[str, Experiment] = {
     exp.name: exp
     for exp in (
@@ -449,5 +505,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         classic_plan_every_cheap_model_long,
         classic_plan_every_cheap_model_long_variants,
         small_experiment,
+        devote_fig5,
+        devote_fig5_baselines,
     )
 }

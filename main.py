@@ -17,9 +17,12 @@ import validation
 from agents import Experience, ModelBasedAgent, ModelFreeAgent
 from batching import seed_slice, vsplit
 from config import Args, model_config_dict, ppo_config_dict
+from coverage import Coverage
 from data import collate_rollout
 from environments import BRAX_BACKENDS, BRAX_ENVS, make_state_reconstruction_wrapper
 from environments.bsuite.deep_sea import DeepSea
+from environments.cheetah_run import CheetahRun
+from environments.point_maze import PointMaze
 from logger import ExperimentLogger, log_eval, log_time
 from model_env import ModelEnvironment
 from models.base import head_out_features
@@ -29,9 +32,12 @@ from ppo import make_rollout
 from wrappers import (
     BraxGymnaxWrapper,
     ClipAction,
+    EpisodeRecordWrapper,
     LogWrapper,
     VecEnv,
 )
+
+CUSTOM_ENVS = {"cheetah-run": CheetahRun, "PointMaze-largespiral": PointMaze}
 
 
 def _wrap_env(env, discrete):
@@ -54,6 +60,9 @@ def run_online(
     eval_every,
     checkpoint_every=None,
     seed_dirs=(),
+    coverage=None,
+    log_every=1,
+    ring_buffer=False,
 ):
     """Each iteration: act in the real env, add to the buffer, update the agent."""
     key, init_key, reset_key, runner_key = vsplit(seed_keys, 4)
@@ -118,12 +127,20 @@ def run_online(
         rollout_s = time.perf_counter() - t0
 
         collated = jax.vmap(collate_rollout)(traj_batch)  # (B, T*E, ...)
-        buffer = append(buffer, collated, jnp.asarray(size))
-        for b, logger in enumerate(loggers):
-            logger.log_dataset(seed_slice(collated, b), size)
-        prev_size, size = size, size + collated.obs.shape[1]
-        for logger in loggers:
-            logger.log_scalar("time/rollout_s", rollout_s, size)
+        ptr = size % rollout_config["DATASET_SIZE"] if ring_buffer else size
+        buffer = append(buffer, collated, jnp.asarray(ptr))
+        if coverage is None:
+            for b, logger in enumerate(loggers):
+                logger.log_dataset(seed_slice(collated, b), size)
+        else:
+            coverage.add(collated.obs["obs"])
+        prev_size, size = size, size + collated.reward.shape[1]
+        if size // log_every > prev_size // log_every:
+            for logger in loggers:
+                logger.log_scalar("time/rollout_s", rollout_s, size)
+            if coverage is not None:
+                for logger, percent in zip(loggers, coverage.percent(), strict=True):
+                    logger.log_scalar("coverage/percent", percent, size)
         # Eval points inside this rollout: the policy has not been updated yet.
         first = (prev_size // eval_every + 1) * eval_every
         for step in range(first, size, eval_every):
@@ -191,11 +208,12 @@ def run_offline(agent, buffer, loggers, seed_keys, env, env_params, seed_dir, ar
 
 
 def main(args: Args):
-    os.environ["XLA_FLAGS"] = (
-        f"{os.environ.get('XLA_FLAGS', '')}"
-        " --xla_gpu_deterministic_ops=true"
-        " --xla_gpu_exclude_nondeterministic_ops=true"
-    )
+    if args.solver != "devote":
+        os.environ["XLA_FLAGS"] = (
+            f"{os.environ.get('XLA_FLAGS', '')}"
+            " --xla_gpu_deterministic_ops=true"
+            " --xla_gpu_exclude_nondeterministic_ops=true"
+        )
 
     B = args.num_seeds
     seeds = args.seed + jnp.arange(B)
@@ -253,6 +271,9 @@ def main(args: Args):
         elif args.env.startswith("DeepSea-"):
             base_env = DeepSea(int(args.env.split("-")[1]))
             single_env_params = base_env.default_params
+        elif args.env in CUSTOM_ENVS:
+            base_env = CUSTOM_ENVS[args.env]()
+            single_env_params = base_env.default_params
         else:
             base_env, single_env_params = gymnax.make(args.env)
 
@@ -269,6 +290,7 @@ def main(args: Args):
         # set so envs without a registered wrapper don't hit the wrapper's ValueError.
         if (
             not predict_reward_terminated
+            and args.solver != "devote"
             and not hasattr(base_env, "obs_to_reward_terminated")
             and not hasattr(base_env, "get_state")
         ):
@@ -290,9 +312,14 @@ def main(args: Args):
                 raise ValueError(
                     "--model.head categorical needs a Discrete observation space"
                 )
+        coverage = Coverage(base_env, B) if args.log_coverage else None
+        if args.solver == "devote":
+            base_env = EpisodeRecordWrapper(base_env)
         env = _wrap_env(base_env, discrete)
 
-        if is_brax:
+        if args.model_free:
+            val_data = None
+        elif is_brax:
             val_data = validation.generate_brax_validation_data(
                 base_env, single_env_params
             )
@@ -314,14 +341,23 @@ def main(args: Args):
         # Tied to episode length so plan-every-step does not shrink it to 1.
         model_minibatch_size = single_env_params.max_steps_in_episode
         max_steps = args.max_steps or (100_000 if is_brax else 1000)
-        num_rollouts = max_steps // rollout_steps
-        total_timesteps = num_rollouts * rollout_steps
+        num_rollouts = max_steps // (rollout_steps * args.num_envs)
+        total_timesteps = num_rollouts * rollout_steps * args.num_envs
         # Cap the rolling dataset buffer; the RBF feature bank places one center
         # per stored datapoint, so NUM_FEATURES (rbf) is derived from this same
         # value (see model_config_dict) to keep the two in lockstep.
         dataset_size = (
             min(10000, total_timesteps) if args.model.name == "blr" else total_timesteps
         )
+        if args.buffer_size:
+            dataset_size = min(args.buffer_size, total_timesteps)
+            if dataset_size % (rollout_steps * args.num_envs):
+                raise ValueError(
+                    f"--buffer-size ({dataset_size}) must be a multiple of the real"
+                    f" steps per rollout ({rollout_steps * args.num_envs})"
+                )
+        # Coverage runs are too long to log every step; 500 points as in DEVOTE Fig. 5.
+        log_every = max(1, max_steps // 500) if args.log_coverage else 1
         log_prefix = args.env
         hparams_run = {
             "num_rollouts": num_rollouts,
@@ -348,12 +384,17 @@ def main(args: Args):
         discrete_obs=discrete_obs,
     )
 
+    solver_config = config
+    if args.solver == "devote":
+        solver_config = dataclasses.asdict(args.devote)
+        config = {**config, "NORMALIZE_OBS": False, "NORMALIZE_REWARD": False}
+
     hparams_extra = {}
     rnd_config = args.rnd if args.explore_bonus == "rnd" else None
     if not args.offline:
         rollout_config = {
             **config,
-            "NUM_ENVS": 1,
+            "NUM_ENVS": args.num_envs,
             "NUM_STEPS": rollout_steps,
             "TOTAL_TIMESTEPS": total_timesteps,
             "DATASET_SIZE": dataset_size,
@@ -381,13 +422,13 @@ def main(args: Args):
         args_flat = {
             k: v
             for k, v in dataclasses.asdict(args).items()
-            if k not in ("ppo", "model", "rnd")
+            if k not in ("ppo", "model", "rnd", "devote")
         }
         args_flat["model"] = args.model.name
         args_flat["seed"] = int(seeds[b])
         logger.log_hparams(
             args=args_flat,
-            **{args.solver: config},
+            **{args.solver: solver_config},
             model=model_config,
             run=hparams_run,
             **({"rnd": dataclasses.asdict(rnd_config)} if rnd_config else {}),
@@ -396,7 +437,19 @@ def main(args: Args):
         seed_dirs.append(seed_dir)
         loggers.append(logger)
 
-    if args.model_free:
+    if args.solver == "devote":
+        from agents.devote import DevoteAgent
+
+        agent = DevoteAgent(
+            args.devote,
+            args.env,
+            args.num_envs,
+            env,
+            single_env_params,
+            loggers,
+            log_every,
+        )
+    elif args.model_free:
         agent = ModelFreeAgent(rollout_config, env, env_params, loggers, args.solver)
     else:
         # Offline has no real env to reset; "env" falls back to the dataset's
@@ -452,6 +505,9 @@ def main(args: Args):
             eval_every,
             args.checkpoint_every,
             seed_dirs,
+            coverage,
+            log_every,
+            ring_buffer=args.buffer_size is not None,
         )
 
     if args.offline or num_rollouts > 0:

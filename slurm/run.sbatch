@@ -36,7 +36,11 @@ uv sync --frozen --directory "$workdir"
 # runs/ is gitignored, so the clone lacks it; point it at the shared results dir.
 ln -s "$(readlink -f "$project_root/runs")" "$workdir/runs"
 
-export XLA_FLAGS="--xla_gpu_deterministic_ops=true --xla_cpu_multi_thread_eigen=false"
+export XLA_FLAGS="--xla_cpu_multi_thread_eigen=false"
+# Deterministic GPU ops are off for the long DEVOTE runs.
+if [[ "$EXPERIMENT" != devote_* ]]; then
+    XLA_FLAGS+=" --xla_gpu_deterministic_ops=true"
+fi
 
 
 
