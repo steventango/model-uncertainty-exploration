@@ -24,9 +24,16 @@ dependencies = [
     "tyro>=1.0.12",
     "orbax-checkpoint>=0.5.0",
     "brax>=0.14.2",
+    "devote",
+    "dm-control>=1.0.28,<1.0.44",
 ]
 
+[tool.uv]
+# dm_control's locomotion mazes need labmaze, which has no Python 3.13 wheel.
+override-dependencies = ["labmaze ; python_version < '3.13'"]
+
 [tool.uv.sources]
+devote = { git = "https://github.com/steventango/devote", rev = "91fce9ac63dd5d13b9051c80aa3cb30f1c260e3d" }
 gpjax = { git = "https://github.com/thomaspinder/GPJax.git" }
 
 [dependency-groups]
