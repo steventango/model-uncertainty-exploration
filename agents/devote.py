@@ -222,8 +222,11 @@ class DevoteAgent:
         seed = jax.random.key_data(train_key)
         # Every sequence starts with is_first, so no carry is kept between batches.
         _, carry = nj.pure(self.agent.init_train)(params, self.batch_size, seed=seed)
+        # Upstream draws a second bootstrap mask unless `res is ac`, which is never
+        # true behind its jit boundary.
+        batches = {"ac": batch, "res": dict(batch)}
         params, (_, _, metrics) = nj.pure(self.agent.train)(
-            params, {"ac": batch, "res": batch}, carry, seed=seed
+            params, batches, carry, seed=seed
         )
         return params, {
             k: v

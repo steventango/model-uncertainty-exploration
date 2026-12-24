@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from dm_control import suite
+from dreamerv3 import ninjax as nj
 from dreamerv3.jaxagent import JAXAgent
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
@@ -168,6 +169,40 @@ def test_sampled_sequences_are_contiguous(tiny_networks):
             assert (np.diff(t, axis=1) == 1).all() and (e == e[:, :1]).all()
             assert t.min() >= steps - capacity and t.max() < steps
             assert batch["is_first"][:, 0].all() and not batch["is_first"][:, 1:].any()
+
+
+def test_update_matches_upstream(tiny_networks):
+    """Upstream jits over the batches, so its `ac is res` check is always false."""
+    agent = make_agent("ts")
+    params = jax.jit(agent._init_params)(jax.random.key(0))
+    size = 64
+    key = jax.random.key(1)
+    record = {
+        "obs": jax.random.normal(key, (size, 6)),
+        "reward": jnp.zeros(size),
+        "is_first": jnp.zeros(size, bool),
+        "is_last": jnp.zeros(size, bool),
+        "is_terminal": jnp.zeros(size, bool),
+    }
+    buffer = SimpleNamespace(
+        obs=record, action=jax.random.uniform(key, (size, 2)), reward=jnp.zeros(size)
+    )
+    sample_key, train_key = jax.random.split(key)
+    batch = agent._sample(buffer, size, sample_key)
+    seed = jax.random.key_data(train_key)
+
+    @jax.jit
+    def upstream(params, ac, res):
+        _, carry = nj.pure(agent.agent.init_train)(params, agent.batch_size, seed=seed)
+        return nj.pure(agent.agent.train)(
+            params, {"ac": ac, "res": res}, carry, seed=seed
+        )
+
+    _, (_, _, expected) = upstream(params, batch, batch)
+    _, metrics = jax.jit(lambda p: agent._train_step(p, buffer, size, key))(params)
+    name = "sac/uncertainty-td-loss"
+    assert metrics[name] > 0
+    np.testing.assert_allclose(metrics[name], expected[name], rtol=1e-5)
 
 
 def test_soft_reset_matches_upstream(tiny_networks):
