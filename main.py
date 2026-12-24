@@ -208,11 +208,12 @@ def run_offline(agent, buffer, loggers, seed_keys, env, env_params, seed_dir, ar
 
 
 def main(args: Args):
-    os.environ["XLA_FLAGS"] = (
-        f"{os.environ.get('XLA_FLAGS', '')}"
-        " --xla_gpu_deterministic_ops=true"
-        " --xla_gpu_exclude_nondeterministic_ops=true"
-    )
+    if args.solver != "devote":
+        os.environ["XLA_FLAGS"] = (
+            f"{os.environ.get('XLA_FLAGS', '')}"
+            " --xla_gpu_deterministic_ops=true"
+            " --xla_gpu_exclude_nondeterministic_ops=true"
+        )
 
     B = args.num_seeds
     seeds = args.seed + jnp.arange(B)
