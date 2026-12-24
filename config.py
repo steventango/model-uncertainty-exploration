@@ -92,6 +92,15 @@ class RNDConfig:
     update_steps: int = 100
 
 
+@dataclass(frozen=True)
+class DevoteConfig:
+    """DEVOTE and its baselines (--solver devote), with the released paper settings."""
+
+    method: Literal["devote", "sac", "sombrl", "ts", "rnd"] = "devote"
+    # Prior length scale; None keeps the released value for the env.
+    length_scale: float | None = None
+
+
 ModelConfig = (
     Annotated[ENNConfig, tyro.conf.subcommand("enn", default=ENNConfig())]
     | Annotated[BLRConfig, tyro.conf.subcommand("blr")]
@@ -105,7 +114,7 @@ class Args:
     num_seeds: int = 1
     alpha: float = 0.0
     beta: float = 1.0
-    solver: Literal["ppo"] = "ppo"
+    solver: Literal["ppo", "devote"] = "ppo"
     model_free: bool = False
     model_env_mode: Literal["mean", "sample"] = "sample"
     explore_bonus: Literal["std", "eig", "rnd"] = "eig"
@@ -117,6 +126,9 @@ class Args:
     checkpoint_every: int | None = None
     uncertainty_threshold: float | None = None
     max_steps: int | None = None
+    num_envs: int = 1  # parallel real envs; every env's steps count towards max_steps
+    buffer_size: int | None = None  # keep the latest steps only; None keeps all
+    log_coverage: bool = False  # log state coverage instead of every transition
     offline: bool = False
     dataset: str = "plant-data/visu-v27"
     debug: bool = False
@@ -124,11 +136,16 @@ class Args:
     label: str = ""
     ppo: PPOConfig = field(default_factory=PPOConfig)
     rnd: RNDConfig = field(default_factory=RNDConfig)
+    devote: DevoteConfig = field(default_factory=DevoteConfig)
     model: ModelConfig = field(default_factory=ENNConfig)
 
     def __post_init__(self):
         if self.model_free and self.offline:
             raise ValueError("--model-free needs an online env")
+        if self.solver == "devote" and not self.model_free:
+            raise ValueError("--solver devote needs --model-free")
+        if self.solver != "devote" and (self.buffer_size or self.log_coverage):
+            raise ValueError("--buffer-size and --log-coverage need --solver devote")
         if self.model_free and self.explore_bonus == "rnd":
             raise ValueError("--explore-bonus rnd is a model-env bonus")
         if getattr(self.model, "head", None) == "categorical":
