@@ -604,6 +604,20 @@ devote_table_ts = Experiment(
     vram_gb=40,
     description="Fig. 5 TS on PointMaze with the paper's hyperparameter table",
 )
+devote_ts_more = Experiment(
+    name="devote_ts_more",
+    configs=_fig5_variant(
+        "ts",
+        "PointMaze-largespiral",
+        "ts_192_more",
+        "critic_prior.units=192",
+        seed=tuple(range(5, 10)),
+    ),
+    num_seeds=1,
+    time_limit="8:00:00",
+    vram_gb=40,
+    description="Fig. 5 TS on PointMaze with released settings, more seeds",
+)
 
 EXPERIMENTS: dict[str, Experiment] = {
     exp.name: exp
@@ -628,6 +642,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         rnd_freeze,
         devote_table,
         devote_table_ts,
+        devote_ts_more,
         devote_rnd_prior1024,
         devote_ts_prior1024,
     )
