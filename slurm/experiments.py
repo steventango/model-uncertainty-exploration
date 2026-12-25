@@ -487,6 +487,37 @@ devote_fig5_baselines = Experiment(
     description="DEVOTE Fig. 5 coverage; single-head methods",
 )
 
+RND_FREEZE = {
+    "released": "boot_prob=0.5",
+    "prior50": "critic_prior.units=50",
+    "prior1024": "critic_prior.units=1024",
+    "actor192": "actor.units=192",
+    "polyak005": "slow_critic_fraction=0.005",
+    "entropy1": "sac.target_entropy_scale_cont=1.0",
+}
+rnd_freeze = Experiment(
+    name="rnd_freeze",
+    configs=tuple(
+        config
+        for env in ("PointMaze-largespiral", "cheetah-run")
+        for label, overrides in RND_FREEZE.items()
+        for config in sweep(
+            env=env,
+            label=label,
+            solver="devote",
+            model_free=True,
+            log_coverage=True,
+            devote__method="rnd",
+            devote__overrides=overrides,
+            **DEVOTE_FIG5_ENVS[env] | {"max_steps": 500_000, "eval_every": 500_000},
+        )
+    ),
+    num_seeds=5,
+    time_limit="2:00:00",
+    vram_gb=40,
+    description="Which setting freezes RND's exploration as in the paper",
+)
+
 EXPERIMENTS: dict[str, Experiment] = {
     exp.name: exp
     for exp in (
@@ -507,5 +538,6 @@ EXPERIMENTS: dict[str, Experiment] = {
         small_experiment,
         devote_fig5,
         devote_fig5_baselines,
+        rnd_freeze,
     )
 }

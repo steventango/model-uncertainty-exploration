@@ -41,7 +41,11 @@ def upstream_config(config: DevoteConfig, env_name: str) -> embodied.Config:
     if config.length_scale is not None:
         argv.append(f"--prior_length_scale={config.length_scale}")
     argv += (paper / f"methods/{config.method}.args").read_text().split()
-    return exp.main(exp.parse_args([*argv, "--script=config"]))
+    resolved = exp.main(exp.parse_args([*argv, "--script=config"]))
+    for item in filter(None, config.overrides.split(",")):
+        key, value = item.split("=")
+        resolved = resolved.update({key: type(resolved.flat[key])(value)})
+    return resolved
 
 
 class DevoteState(NamedTuple):

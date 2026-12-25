@@ -99,6 +99,8 @@ class DevoteConfig:
     method: Literal["devote", "sac", "sombrl", "ts", "rnd"] = "devote"
     # Prior length scale; None keeps the released value for the env.
     length_scale: float | None = None
+    # Comma-separated key=value updates to the resolved upstream config.
+    overrides: str = ""
 
 
 ModelConfig = (
