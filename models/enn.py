@@ -285,24 +285,6 @@ def _train_step(
     optimizer.update(model, grads)
 
 
-@nnx.jit
-def _eval_step(
-    model: ENNModel,
-    metrics: nnx.MultiMetric,
-    rngs: nnx.Rngs,
-    batch,
-    indices,
-):
-    loss, aux = _loss_fn(model, batch, indices, rngs)
-    delta_next_state_loss, reward_loss, terminated_loss = aux
-    metrics.update(
-        loss=loss,
-        delta_next_state_loss=delta_next_state_loss,
-        reward_loss=reward_loss,
-        terminated_loss=terminated_loss,
-    )
-
-
 def _train_model(
     model: ENNModel,
     optimizer: nnx.Optimizer,

@@ -248,22 +248,6 @@ def make_train(env, config):
                 "returned_episode_returns": traj_batch.info["returned_episode_returns"],
                 "returned_episode": traj_batch.info["returned_episode"],
             }
-            if config.get("DEBUG"):
-
-                def callback(info):
-                    return_values = info["returned_episode_returns"][
-                        info["returned_episode"]
-                    ]
-                    timesteps = (
-                        info["timestep"][info["returned_episode"]] * config["NUM_ENVS"]
-                    )
-                    for t in range(len(timesteps)):
-                        print(
-                            f"global step={timesteps[t]}, episodic return={return_values[t]}"
-                        )
-
-                jax.debug.callback(callback, metric)
-
             runner_state = (train_state, env_state, last_obs, rng)
             return runner_state, metric
 

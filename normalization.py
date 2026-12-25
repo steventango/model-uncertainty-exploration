@@ -41,9 +41,6 @@ class NormalizeVecObs(nnx.Module):
         x = (x - self.mean) / jnp.sqrt(self.var + self.eps)
         return x if self.clip is None else jnp.clip(x, -self.clip, self.clip)
 
-    def denormalize(self, x):
-        return x * jnp.sqrt(self.var + self.eps) + self.mean
-
 
 class NormalizeVecReward(nnx.Module):
     def __init__(
@@ -91,6 +88,3 @@ class NormalizeVecReward(nnx.Module):
     def normalize(self, reward):
         reward = reward / jnp.sqrt(self.var + self.eps)
         return reward if self.clip is None else jnp.clip(reward, -self.clip, self.clip)
-
-    def denormalize(self, reward):
-        return reward * jnp.sqrt(self.var + self.eps)

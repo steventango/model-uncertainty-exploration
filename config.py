@@ -78,7 +78,6 @@ class PPOConfig:
     normalize_reward: bool = True
     clip_obs: float | None = 10.0
     clip_reward: float | None = 10.0
-    debug: bool = False
 
 
 @dataclass(frozen=True)

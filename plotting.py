@@ -42,13 +42,6 @@ def _contour_levels_from_zero(vmax, n=50):
     return jnp.linspace(0.0, vmax, n)
 
 
-def compute_epistemic_uncertainty(model, x_norm, rng, num_samples=10):
-    """Std of normalized model outputs across epistemic index samples."""
-    rng, subkey = jax.random.split(rng)
-    index = model.sample_index(subkey, num_samples)
-    return model.batch_uncertainty(x_norm, index, reduce_output=False), rng
-
-
 def evaluate_and_plot_uncertainty(
     model, env, env_params, env_name, rng, dataset, pointer, j, run_dir
 ):
