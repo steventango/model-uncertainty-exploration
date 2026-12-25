@@ -518,6 +518,43 @@ rnd_freeze = Experiment(
     description="Which setting freezes RND's exploration as in the paper",
 )
 
+
+def _prior1024(method, envs, **seeds) -> tuple[RunConfig, ...]:
+    return tuple(
+        config
+        for env in envs
+        for config in sweep(
+            env=env,
+            label=method,
+            solver="devote",
+            model_free=True,
+            log_coverage=True,
+            devote__method=method,
+            devote__overrides="critic_prior.units=1024",
+            eval_every=DEVOTE_FIG5_ENVS[env]["max_steps"],
+            **DEVOTE_FIG5_ENVS[env],
+            **seeds,
+        )
+    )
+
+
+devote_rnd_prior1024 = Experiment(
+    name="devote_rnd_prior1024",
+    configs=_prior1024("rnd", tuple(DEVOTE_FIG5_ENVS)),
+    num_seeds=5,
+    time_limit="8:00:00",
+    vram_gb=40,
+    description="Fig. 5 RND with the prior width of the paper's table",
+)
+devote_ts_prior1024 = Experiment(
+    name="devote_ts_prior1024",
+    configs=_prior1024("ts", ("PointMaze-largespiral",), seed=tuple(range(5))),
+    num_seeds=1,
+    time_limit="8:00:00",
+    vram_gb=40,
+    description="Fig. 5 TS with the prior width of the paper's table",
+)
+
 EXPERIMENTS: dict[str, Experiment] = {
     exp.name: exp
     for exp in (
@@ -539,5 +576,7 @@ EXPERIMENTS: dict[str, Experiment] = {
         devote_fig5,
         devote_fig5_baselines,
         rnd_freeze,
+        devote_rnd_prior1024,
+        devote_ts_prior1024,
     )
 }
