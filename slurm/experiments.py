@@ -555,6 +555,56 @@ devote_ts_prior1024 = Experiment(
     description="Fig. 5 TS with the prior width of the paper's table",
 )
 
+# Every setting of the paper's hyperparameter table that the released args change.
+PAPER_TABLE = (
+    "critic_prior.units=1024,actor.units=192,slow_critic_fraction=0.005,discount=0.998"
+)
+
+
+def _fig5_variant(method, env, label, overrides, **seeds) -> tuple[RunConfig, ...]:
+    return sweep(
+        env=env,
+        label=label,
+        solver="devote",
+        model_free=True,
+        log_coverage=True,
+        devote__method=method,
+        devote__overrides=overrides,
+        eval_every=DEVOTE_FIG5_ENVS[env]["max_steps"],
+        **DEVOTE_FIG5_ENVS[env],
+        **seeds,
+    )
+
+
+devote_table = Experiment(
+    name="devote_table",
+    configs=tuple(
+        config
+        for env in ("PointMaze-largespiral", "cheetah-run")
+        for args in (
+            ("rnd", env, "rnd_table", PAPER_TABLE),
+            ("sac", env, "sac_table", PAPER_TABLE),
+            ("rnd", env, "rnd_192_more", "critic_prior.units=192", 5),
+            ("rnd", env, "rnd_1024_more", "critic_prior.units=1024", 5),
+        )
+        for config in _fig5_variant(*args[:4], seed=args[4] if len(args) > 4 else 0)
+    ),
+    num_seeds=5,
+    time_limit="8:00:00",
+    vram_gb=40,
+    description="Fig. 5 with the paper's hyperparameter table, and more RND seeds",
+)
+devote_table_ts = Experiment(
+    name="devote_table_ts",
+    configs=_fig5_variant(
+        "ts", "PointMaze-largespiral", "ts_table", PAPER_TABLE, seed=tuple(range(5))
+    ),
+    num_seeds=1,
+    time_limit="8:00:00",
+    vram_gb=40,
+    description="Fig. 5 TS on PointMaze with the paper's hyperparameter table",
+)
+
 EXPERIMENTS: dict[str, Experiment] = {
     exp.name: exp
     for exp in (
@@ -576,6 +626,8 @@ EXPERIMENTS: dict[str, Experiment] = {
         devote_fig5,
         devote_fig5_baselines,
         rnd_freeze,
+        devote_table,
+        devote_table_ts,
         devote_rnd_prior1024,
         devote_ts_prior1024,
     )
