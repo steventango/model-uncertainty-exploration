@@ -49,8 +49,8 @@ class PEModel(WorldModel):
             w = jax.random.truncated_normal(rngs.params(), -2.0, 2.0, (num_nets, a, b))
             setattr(self, f"w{i}", nnx.Param(w / (2.0 * jnp.sqrt(a))))
             setattr(self, f"b{i}", nnx.Param(jnp.zeros((num_nets, b))))
-        self.max_logvar = nnx.Param(jnp.full((obs_dim,), 0.5))
-        self.min_logvar = nnx.Param(jnp.full((obs_dim,), -10.0))
+        self.max_logvar = nnx.Param(jnp.full((obs_dim,), 0.5, jnp.float32))
+        self.min_logvar = nnx.Param(jnp.full((obs_dim,), -10.0, jnp.float32))
         self.elites = nnx.Variable(jnp.arange(num_elites))
 
     def update_stats(self, dataset, pointer):

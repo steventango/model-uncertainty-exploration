@@ -62,8 +62,8 @@ class ENNModel(WorldModel):
         self.min_scale = min_scale
         self.logvar_bounds = logvar_bounds
         if logvar_bounds:  # PETS/MBPO init, in normalized delta-obs units
-            self.max_logvar = nnx.Param(jnp.full((obs_dim,), 0.5))
-            self.min_logvar = nnx.Param(jnp.full((obs_dim,), -10.0))
+            self.max_logvar = nnx.Param(jnp.full((obs_dim,), 0.5, jnp.float32))
+            self.min_logvar = nnx.Param(jnp.full((obs_dim,), -10.0, jnp.float32))
         self.beta_nll = beta_nll
         self.enn = enn
         self.bootstrap = bootstrap
