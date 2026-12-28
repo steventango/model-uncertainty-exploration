@@ -254,6 +254,11 @@ _WRAPPER_MAP = {
     "inverted_double_pendulum": InvertedDoublePendulumBraxWrapper,
     "humanoid": GenericBraxWrapper,
     "humanoidstandup": GenericBraxWrapper,
+    # D4RL tasks on MuJoCo 2.1.0 (environments/d4rl_remote.py); their obs layouts
+    # match brax's, so the (approximate, qvel-based) oracles carry over.
+    "D4RL-HalfCheetah": HalfCheetahBraxWrapper,
+    "D4RL-Hopper": HopperBraxWrapper,
+    "D4RL-Walker2d": Walker2dBraxWrapper,
 }
 
 BRAX_ENVS = frozenset(
