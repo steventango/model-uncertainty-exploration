@@ -152,8 +152,9 @@ def run_online(
 
         collated = jax.vmap(collate_rollout)(traj_batch)  # (B, T*E, ...)
         buffer = append(buffer, collated, jnp.asarray(offset + size))
+        host = jax.device_get(collated)  # one transfer, not one per seed and field
         for b, logger in enumerate(loggers):
-            logger.log_dataset(seed_slice(collated, b), size)
+            logger.log_dataset(seed_slice(host, b), size)
         prev_size, size = size, size + collated.obs.shape[1]
         for logger in loggers:
             logger.log_scalar("time/rollout_s", rollout_s, size)

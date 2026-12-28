@@ -461,6 +461,7 @@ class MBPOAgent:
             )
             jax.block_until_ready(history)
             log_time(self.loggers, "time/model_train_s", t0, step)
+            history = jax.device_get(history)
             for b, logger in enumerate(self.loggers):
                 logger.log_loss_history(seed_slice(history, b), experience.rollout)
         if self.val_data is not None:
@@ -617,6 +618,7 @@ class MBPOAgent:
         jax.block_until_ready(metrics)
         if train_due:  # per-step updates (model_train_freq): log at model retrains only
             log_time(self.loggers, "time/sac_train_s", t0, step)
+            metrics = jax.device_get(metrics)
             for b, logger in enumerate(self.loggers):
                 for name, c in (("explore", self.EXPLORE), ("eval", self.EVAL)):
                     for k, v in metrics.items():
