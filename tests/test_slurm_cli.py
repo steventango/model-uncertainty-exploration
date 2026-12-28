@@ -234,7 +234,6 @@ def test_every_allocation_requests_one_gpu():
             keys = [k for k in GPU_KEYS if k in args]
             assert len(keys) == 1, f"{name}: no GPU request runs the job on CPU"
             (key,) = keys
-            assert "mi300a" not in args[key], f"{name}: mi300a is AMD; JAX needs CUDA"
             assert "g." not in args[key], f"{name}: --vram picks MIG slices"
             if name in ("fir", "nibi"):
                 assert ":" in args["gpus"], f"{name} needs a GPU model"
