@@ -96,6 +96,7 @@ class MBPOAgent:
         n_offline: int = 0,
         env_name: str = "",
         model_eval_cfg=None,
+        num_rollouts: int | None = None,
     ):
         if predict_reward_terminated:
             raise ValueError("--solver mbpo uses the oracle reward/termination")
@@ -144,6 +145,7 @@ class MBPOAgent:
         self._online_updates = 0
         self._env_steps = 0  # online real-env steps seen by update()
         self._soft_reset_k = 0
+        self.num_rollouts = num_rollouts  # real rollouts in the run (None: unknown)
 
     # --- state -----------------------------------------------------------
 
@@ -201,6 +203,20 @@ class MBPOAgent:
             return (SACPolicy(self.sac.actor(actor), False), None, None, None)
         return self._policy(agent_state, self.EXPLORE)
 
+    def _explore_is_idle(self) -> bool:
+        """Whether no remaining rollout of the run can use the explore learner.
+
+        Rollouts still to come see ``_online_updates`` values from the current one up to
+        ``num_rollouts - 1``; :meth:`explore_policy` picks the explore learner in every
+        ``explore_every``-th episode of them."""
+        cfg = self.cfg
+        if not cfg.freeze_idle_explore or self.num_rollouts is None:
+            return False
+        first = self._online_updates // cfg.explore_block
+        last = max(self.num_rollouts - 1, 0) // cfg.explore_block
+        next_explore = -(-first // cfg.explore_every) * cfg.explore_every
+        return next_explore > last
+
     def eval_policy(self, agent_state: MBPOState) -> PolicyState:
         return self._policy(agent_state, self.EVAL)
 
@@ -217,7 +233,28 @@ class MBPOAgent:
             return int(k0)
         return int(min((epoch - e0) / (e1 - e0), 1) * (k1 - k0) + k0)
 
-    def _make_train_sac(self, n_chunks: int, train_actor: bool = True, k: int | None = None):
+    def _run_sac(self, fn_key, model_state, params, buffer, lo, size, sac_state, mbuf, *per_seed):
+        """Train the learners ``fn_key`` names (all, or the eval learner alone)."""
+        if fn_key not in self._train_sac:  # recompiles when the scheduled k changes
+            self._train_sac[fn_key] = self._make_train_sac(*fn_key)
+        train = self._train_sac[fn_key]
+        learners = fn_key[-1]
+        if len(learners) == 2:
+            return train(model_state, params, buffer, lo, size, sac_state, mbuf, *per_seed)
+        only = slice(learners[0], learners[0] + 1)
+        if mbuf.ptr.shape[1] == 2:  # the idle learner's buffer is dropped for good
+            mbuf = jax.tree.map(lambda x: x[:, only], mbuf)
+        trained, mbuf, metrics = train(
+            model_state, params, buffer, lo, size,
+            jax.tree.map(lambda x: x[:, only], sac_state), mbuf, *per_seed,
+        )
+        sac_state = jax.tree.map(lambda x, new: x.at[:, only].set(new), sac_state, trained)
+        return sac_state, mbuf, metrics
+
+    def _make_train_sac(
+        self, n_chunks: int, train_actor: bool = True, k: int | None = None,
+        learners: tuple[int, ...] = (0, 1),
+    ):
         cfg, sac, me = self.cfg, self.sac, self.model_env
         k = cfg.rollout_length if k is None else k
         M = cfg.rollouts_per_step * cfg.rollout_freq
@@ -388,29 +425,29 @@ class MBPOAgent:
 
         def per_seed(model_state, params, buffer, lo, size, sac_state, mbuf, key, alpha_div, beta_mul):
             model = nnx.merge(self._model_def, model_state)
-            anchor_actor = jax.tree.map(lambda x: x[self.EVAL], sac_state.actor)
+            ids, ev = jnp.array(learners), learners.index(self.EVAL)
+            anchor_actor = jax.tree.map(lambda x: x[ev], sac_state.actor)
             anchor_w = jnp.zeros(2).at[self.EXPLORE].set(cfg.explore_anchor)
             te = jnp.full(2, sac.target_entropy)
             if cfg.explore_target_entropy is not None:
                 te = te.at[self.EXPLORE].set(cfg.explore_target_entropy)
-            return jax.vmap(
-                per_config, in_axes=(None, None, None, None, None, 0, 0, 0, 0, 0, None, 0, 0, None)
-            )(
-                model,
-                params,
-                buffer,
-                lo,
-                size,
-                sac_state,
-                mbuf,
-                self.alphas / alpha_div,
-                self.betas * beta_mul,
-                jax.random.split(key, 2),
-                anchor_actor,
-                anchor_w,
-                te,
-                jax.tree.map(lambda x: x[self.EVAL], sac_state.critic),
+            anchor_critic = jax.tree.map(lambda x: x[ev], sac_state.critic)
+            per_learner = (
+                sac_state, mbuf, (self.alphas / alpha_div)[ids], (self.betas * beta_mul)[ids],
+                jax.random.split(key, 2)[ids], anchor_w[ids], te[ids],
             )
+
+            def one(sac_state, mbuf, alpha, beta, key, anchor_w, te):
+                return per_config(
+                    model, params, buffer, lo, size, sac_state, mbuf, alpha, beta, key,
+                    anchor_actor, anchor_w, te, anchor_critic,
+                )
+
+            if len(learners) > 1:
+                return jax.vmap(one)(*per_learner)
+            # A size-1 learner axis costs ~15%: XLA transposes around every matmul.
+            out = one(*jax.tree.map(lambda x: x[0], per_learner))
+            return jax.tree.map(lambda x: x[None], out)
 
         axes = self.model_env.default_params.seed_vmap_axes()
         return jax.jit(jax.vmap(per_seed, in_axes=(0, axes, 0, None, None, 0, 0, 0, 0, 0)))
@@ -583,9 +620,8 @@ class MBPOAgent:
         if cfg.rollout_schedule and online:
             for logger in self.loggers:
                 logger.log_scalar("sac/rollout_length", k, self._env_steps)
-        fn_key = (n_chunks, train_actor, k)
-        if fn_key not in self._train_sac:  # recompiles when the scheduled k changes
-            self._train_sac[fn_key] = self._make_train_sac(n_chunks, train_actor, k)
+        learners = (self.EVAL,) if online and self._explore_is_idle() else (self.EXPLORE, self.EVAL)
+        fn_key = (n_chunks, train_actor, k, learners)
         n_seeds = jax.tree.leaves(sac_state)[0].shape[0]
         alpha_div = jnp.ones((n_seeds, 2))
         beta_mul = jnp.ones((n_seeds, 2))
@@ -614,8 +650,8 @@ class MBPOAgent:
             for logger in self.loggers:
                 logger.log_scalar("time/model_eval_s", t_eval, step)
         t0 = time.perf_counter()
-        sac_state, mbuf, metrics = self._train_sac[fn_key](
-            model_state, params, buffer, lo, size, sac_state, agent_state.model_buffer,
+        sac_state, mbuf, metrics = self._run_sac(
+            fn_key, model_state, params, buffer, lo, size, sac_state, agent_state.model_buffer,
             sac_key, alpha_div, beta_mul,
         )
         jax.block_until_ready(metrics)
@@ -623,9 +659,10 @@ class MBPOAgent:
             log_time(self.loggers, "time/sac_train_s", t0, step)
             metrics = jax.device_get(metrics)
             for b, logger in enumerate(self.loggers):
-                for name, c in (("explore", self.EXPLORE), ("eval", self.EVAL)):
+                for i, c in enumerate(learners):
+                    name = "eval" if c == self.EVAL else "explore"
                     for k, v in metrics.items():
-                        logger.log_scalar(f"sac_{name}/{k}", float(v[b, c]), step)
+                        logger.log_scalar(f"sac_{name}/{k}", float(v[b, i]), step)
         if cfg.log_pose and online:
             self._log_flip_value(sac_state, experience.latest, sac_key[0], step)
         new_state = agent_state._replace(sac=sac_state, model_buffer=mbuf)
@@ -647,8 +684,8 @@ class MBPOAgent:
 
                 def replan(state, k):
                     keys = jax.random.split(k, n_seeds)
-                    s, mb, _ = self._train_sac[fn_key](
-                        model_state, params, buffer, lo, size, *state, keys,
+                    s, mb, _ = self._run_sac(
+                        fn_key, model_state, params, buffer, lo, size, *state, keys,
                         alpha_div, beta_mul,
                     )
                     return s, mb
