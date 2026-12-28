@@ -329,6 +329,7 @@ def fake_cluster(tmp_path):
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "HOME": str(tmp_path),
         "SLURM_SUBMIT_DIR": str(project),
+        "SCRATCH": str(tmp_path / "scratch"),
         "SLURM_TMPDIR": str(tmpdir),
         "SLURM_ARRAY_TASK_ID": "7",
         "GIT_COMMIT": old_commit,

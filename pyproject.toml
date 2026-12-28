@@ -54,6 +54,14 @@ job_script_path = "slurm/run.sbatch"
 results_path = "$SCRATCH/model-uncertainty-exploration/runs"
 results_symlink = "runs"
 project_dir = "$HOME/model-uncertainty-exploration"
+# Datasets (D4RL hdf5 files, coverage grids) live on vulcan and are copied to every other
+# cluster on `cluv sync` / `cluv submit`, via this machine: cluv pulls data_source into the
+# local datasets_path, then pushes that to each cluster's datasets_path.
+# data_source is echoed in a non-login shell on vulcan, where $SCRATCH is unset; $USER is set.
+data_source = "vulcan:/scratch/$USER/data"
+# The local staging copy (also where local runs read D4RL files, ~/data/d4rl_raw). It must
+# resolve on this machine: each cluster overrides it with $SCRATCH/data below.
+datasets_path = "$HOME/data"
 
 [tool.cluv.env]
 # Compute nodes are offline unless a cluster overrides this.
@@ -80,22 +88,28 @@ cpus-per-task = "1"
 
 [tool.cluv.clusters.tamia]
 # Whole node only: a task uses one of the 4 GPUs and bills for all 4.
+datasets_path = "$SCRATCH/data"
 sbatch_args = { account = "aip-amw8", gpus-per-node = "h100:4", mem-per-cpu = "32G" }
 
 [tool.cluv.clusters.killarney]
+datasets_path = "$SCRATCH/data"
 project_dir = "$SCRATCH/repos/model-uncertainty-exploration"
 sbatch_args = { account = "aip-amw8", gpus = "1", mem-per-cpu = "32G" }
 
 [tool.cluv.clusters.rocky]
+datasets_path = "$SCRATCH/data"
 sbatch_args = { account = "aip-amw8", gpus = "1", mem-per-cpu = "32G" }
 
 [tool.cluv.clusters.vulcan]
+datasets_path = "$SCRATCH/data"
 sbatch_args = { account = "aip-amw8", gpus = "1", mem-per-cpu = "32G" }
 
 [tool.cluv.clusters.rorqual]
+datasets_path = "$SCRATCH/data"
 sbatch_args = { account = "def-amw8", gpus = "1", mem-per-cpu = "32G" }
 
 [tool.cluv.clusters.fir]
+datasets_path = "$SCRATCH/data"
 env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
 sbatch_args = [
     { account = "rrg-whitem", gpus = "h100:1", mem-per-cpu = "32G" },
@@ -104,6 +118,7 @@ sbatch_args = [
 ]
 
 [tool.cluv.clusters.nibi]
+datasets_path = "$SCRATCH/data"
 env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
 sbatch_args = [
     { account = "def-amw8", gpus = "h100:1", mem-per-cpu = "32G" },
@@ -113,12 +128,15 @@ sbatch_args = [
 [tool.cluv.clusters.trillium]
 #trillium should not be used for GPU jobs, request trillium-gpu instead
 #ask for a GPU so that it fails.
+datasets_path = "$SCRATCH/data"
 sbatch_args = { account = "def-amw8", gpus-per-node = "1" }
 project_dir = "$SCRATCH/repos/model-uncertainty-exploration"
 
 [tool.cluv.clusters.trillium-gpu]
+datasets_path = "$SCRATCH/data"
 sbatch_args = { account = "def-amw8", gpus-per-node = "1" }
 project_dir = "$SCRATCH/repos/model-uncertainty-exploration"
 
 [tool.cluv.clusters.narval]
+datasets_path = "$SCRATCH/data"
 sbatch_args = { account = "def-amw8", gpus = "1", mem-per-cpu = "32G" }
