@@ -36,7 +36,9 @@ uv sync --frozen --directory "$workdir"
 # runs/ is gitignored, so the clone lacks it; point it at the shared results dir.
 ln -s "$(readlink -f "$project_root/runs")" "$workdir/runs"
 
-export XLA_FLAGS="--xla_gpu_deterministic_ops=true --xla_cpu_multi_thread_eigen=false"
+# GPU determinism is opt-in (submit with XLA_FLAGS=--xla_gpu_deterministic_ops=true):
+# it makes SAC's scatter-add gradients ~16x slower.
+export XLA_FLAGS="${XLA_FLAGS:-} --xla_cpu_multi_thread_eigen=false"
 
 
 
