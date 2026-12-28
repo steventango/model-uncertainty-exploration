@@ -1,7 +1,10 @@
 import time
 
+import jax
 import numpy as np
 from tensorboardX import SummaryWriter
+
+from tb_events import scalar_records
 
 
 def _subsample_indices(size: int, max_points: int) -> np.ndarray:
@@ -37,34 +40,35 @@ class ExperimentLogger:
     def _track_summary_metric(self, key, value):
         self._summary_metrics[f"hparam/{key}"] = float(value)
 
-    def _log_time_series(self, tag, series, step):
-        for t, value in enumerate(np.asarray(series)):
-            self._writer.add_scalar(tag, float(value), step + t)
+    def _log_time_series(self, series, start_step):
+        """Log each ``(tag, values)`` of ``series`` at steps start_step, start_step + 1, ..."""
+        series = [(tag, np.asarray(values, np.float32)) for tag, values in series]
+        writer = self._writer.file_writer.event_writer._ev_writer
+        records = scalar_records(series, start_step, time.time())
+        with writer._lock:  # shared with tensorboardX's writer thread
+            writer._py_recordio_writer._writer.write(records)
 
     def log_dataset(self, batch, start_step):
-        obs = np.asarray(batch.obs)
-        actions = np.asarray(batch.action)
-        rewards = np.asarray(batch.reward)
-
+        batch = jax.device_get(batch)
+        obs, actions = batch.obs, batch.action
         if self._discrete_obs:
-            self._log_time_series("dataset/state", obs, start_step)
             is_new = np.zeros(len(obs), dtype=bool)
             is_new[np.unique(obs, return_index=True)[1]] = True
             is_new &= ~np.isin(obs, list(self._visited))
-            self._log_time_series(
-                "coverage/unique_states",
-                len(self._visited) + np.cumsum(is_new),
-                start_step,
-            )
+            series = [
+                ("dataset/state", obs),
+                ("coverage/unique_states", len(self._visited) + np.cumsum(is_new)),
+            ]
             self._visited.update(obs.tolist())
         else:
-            for i in range(obs.shape[1]):
-                self._log_time_series(f"dataset/obs_{i}", obs[:, i], start_step)
-        for i in range(actions.shape[1]):
-            self._log_time_series(f"dataset/action_{i}", actions[:, i], start_step)
-        self._log_time_series("dataset/reward", rewards, start_step)
-        self._log_time_series("dataset/terminated", batch.terminated, start_step)
-        self._log_time_series("dataset/truncated", batch.truncated, start_step)
+            series = [(f"dataset/obs_{i}", obs[:, i]) for i in range(obs.shape[1])]
+        series += [(f"dataset/action_{i}", actions[:, i]) for i in range(actions.shape[1])]
+        series += [
+            ("dataset/reward", batch.reward),
+            ("dataset/terminated", batch.terminated),
+            ("dataset/truncated", batch.truncated),
+        ]
+        self._log_time_series(series, start_step)
 
     def log_loss_history(self, history, iteration, max_points: int = 10):
         num_epochs = next(iter(history.values())).shape[0]
