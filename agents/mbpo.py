@@ -108,6 +108,7 @@ class MBPOAgent:
         self.env_params = env_params
         self.model_env = model_env
         model_env.bonus_dims = tuple(sac_config.bonus_dims)
+        model_env.bonus_active = beta != 0 or eval_beta != 0
         self.alphas = jnp.array([alpha, 1.0])
         self.betas = jnp.array([beta, eval_beta])
         self.loggers = loggers
@@ -318,16 +319,18 @@ class MBPOAgent:
             def real_batch(key):
                 idx = jax.random.randint(key, (n_real,), lo, size)
                 obs, act = buffer.obs[idx], buffer.action[idx]
-                z = model.sample_index(jax.random.fold_in(key, 1), me.samples)
-                x = jax.vmap(model.single_input)(obs, act)
-                bw = beta * gate(obs) if cfg.eig_value_gate else beta
-                r = alpha * buffer.raw_reward[idx] + bw * (
-                    model.batch_uncertainty(x, z, bonus, reduce_output=False)[
-                        :, jnp.array(cfg.bonus_dims)
-                    ].sum(-1)
-                    if cfg.bonus_dims
-                    else model.batch_uncertainty(x, z, bonus)
-                )
+                r = alpha * buffer.raw_reward[idx]
+                if me.bonus_active:
+                    z = model.sample_index(jax.random.fold_in(key, 1), me.samples)
+                    x = jax.vmap(model.single_input)(obs, act)
+                    bw = beta * gate(obs) if cfg.eig_value_gate else beta
+                    r = r + bw * (
+                        model.batch_uncertainty(x, z, bonus, reduce_output=False)[
+                            :, jnp.array(cfg.bonus_dims)
+                        ].sum(-1)
+                        if cfg.bonus_dims
+                        else model.batch_uncertainty(x, z, bonus)
+                    )
                 return (
                     obs,
                     act,

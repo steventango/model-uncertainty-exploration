@@ -128,6 +128,10 @@ class ModelEnvParams:
 
 
 class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
+    # False: every learner's beta is 0, so step_env skips the bonus's model forwards
+    # (their product with beta is 0) and reports an uncertainty of 0.
+    bonus_active = True
+
     def __init__(
         self,
         env: environment.Environment,
@@ -278,7 +282,9 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         # (logarithmic in variance). Consequently --beta is not directly
         # comparable across the two bonus types and must be retuned when
         # switching between them.
-        if self.explore_bonus != "rnd":
+        if not self.bonus_active:
+            r_intrinsic = jnp.zeros(())
+        elif self.explore_bonus != "rnd":
             dims = getattr(self, "bonus_dims", ())
             if dims:  # only these next-state dims (e.g. HalfCheetah x-velocity: 8)
                 r_intrinsic = model.uncertainty(
@@ -294,7 +300,7 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
             # Keep imagined states inside the observed data range: sampled
             # models extrapolate unboundedly off-data and feed it back as input.
             obs = jnp.clip(obs, params.obs_low, params.obs_high)
-        if self.explore_bonus == "rnd":
+        if self.bonus_active and self.explore_bonus == "rnd":
             # Novelty of the predicted next observation.
             r_intrinsic = params.rnd(obs)
         if self.true_sim:
