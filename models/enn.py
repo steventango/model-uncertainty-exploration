@@ -366,6 +366,9 @@ def _make_batched_model(
             first_kernel_init=effective_fan_in_init(in_features, fan_in),
             epinet_num_layers=epinet["num_layers"],
             epinet_activation=epinet["activation"],
+            epinet_prior=epinet["prior"],
+            epinet_rfn_lengthscale=epinet["rfn_lengthscale"],
+            epinet_rfn_features=epinet["rfn_features"],
             rngs=rngs,
         )
         model = ENNModel(

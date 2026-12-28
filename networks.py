@@ -261,6 +261,44 @@ class MLPEnsemble(nnx.Module):
         return jnp.einsum("no,n->o", y, z)
 
 
+class RFNEnsemble(nnx.Module):
+    """Randomized Fourier Network prior (DEVOTE, arXiv 2609.35525):
+    g_n(x) = tanh(sqrt(2/m) * W_n^T cos(Omega_n x + b_n)), with Omega ~ N(0, l^-2),
+    b ~ U[0, 2 pi]. The paper's scalar RFN sums the features (W = 1); for a
+    vector output the m features are shared and read out with W ~ N(0, 1), so
+    each output is an independent RBF-kernel GP draw as m grows. Bounded, so it
+    cannot extrapolate linearly off-data like an MLP prior.
+    """
+
+    def __init__(
+        self,
+        num_models: int,
+        in_features: int,
+        out_features: int,
+        rngs: nnx.Rngs,
+        num_features: int = 1024,
+        lengthscale: float = 1.0,
+    ):
+        k1, k2, k3 = jax.random.split(rngs.params(), 3)
+        self.freq = nnx.Param(
+            jax.random.normal(k1, (num_models, in_features, num_features)) / lengthscale
+        )
+        self.phase = nnx.Param(
+            jax.random.uniform(k2, (num_models, num_features), maxval=2 * jnp.pi)
+        )
+        self.weight = nnx.Param(
+            jax.random.normal(k3, (num_models, num_features, out_features))
+        )
+        self.num_features = num_features
+
+    def __call__(self, x, z, rngs: nnx.Rngs | None = None):
+        features = jnp.cos(jnp.einsum("i,nim->nm", x, self.freq[...]) + self.phase[...])
+        y = jnp.sqrt(2.0 / self.num_features) * jnp.einsum(
+            "nm,nmo->no", features, self.weight[...]
+        )
+        return jnp.einsum("no,n->o", jnp.tanh(y), z)
+
+
 class EpiNet(nnx.Module):
     def __init__(
         self,
@@ -275,6 +313,9 @@ class EpiNet(nnx.Module):
         first_kernel_init=None,
         num_layers: int = 1,
         activation: str = "tanh",
+        prior: str = "mlp",
+        rfn_lengthscale: float = 1.0,
+        rfn_features: int = 1024,
         rngs: nnx.Rngs,
     ):
         self.learnable = ProjectedMLP(
@@ -286,16 +327,26 @@ class EpiNet(nnx.Module):
             num_layers=num_layers,
             activation=activation,
         )
-        self.prior = MLPEnsemble(
-            num_models=index_dim,
-            in_features=in_features,
-            hidden_features=prior_hidden_features,
-            out_features=out_features,
-            rngs=rngs,
-            first_kernel_init=first_kernel_init,
-            num_layers=num_layers,
-            activation=activation,
-        )
+        if prior == "rfn":
+            self.prior = RFNEnsemble(
+                num_models=index_dim,
+                in_features=in_features,
+                out_features=out_features,
+                rngs=rngs,
+                num_features=rfn_features,
+                lengthscale=rfn_lengthscale,
+            )
+        else:
+            self.prior = MLPEnsemble(
+                num_models=index_dim,
+                in_features=in_features,
+                hidden_features=prior_hidden_features,
+                out_features=out_features,
+                rngs=rngs,
+                first_kernel_init=first_kernel_init,
+                num_layers=num_layers,
+                activation=activation,
+            )
         self.prior_scale = prior_scale
 
     def __call__(self, phi, x, z, rngs: nnx.Rngs | None = None):
@@ -321,6 +372,9 @@ class ENN(nnx.Module):
         first_kernel_init=None,
         epinet_num_layers: int = 1,
         epinet_activation: str = "tanh",
+        epinet_prior: str = "mlp",
+        epinet_rfn_lengthscale: float = 1.0,
+        epinet_rfn_features: int = 1024,
         rngs: nnx.Rngs,
     ):
         self.base = MLP(
@@ -344,6 +398,9 @@ class ENN(nnx.Module):
             first_kernel_init=first_kernel_init,
             num_layers=epinet_num_layers,
             activation=epinet_activation,
+            prior=epinet_prior,
+            rfn_lengthscale=epinet_rfn_lengthscale,
+            rfn_features=epinet_rfn_features,
             rngs=rngs,
         )
         self.index_dim = index_dim
