@@ -25,14 +25,10 @@ SUPPORTED_ENVS = (
 @dataclass(frozen=True)
 class EnvConfig:
     name: str
-    dynamics_dim: int
     delta_obs_labels: tuple[str, ...]
     representative_actions: tuple[float, ...]
     x_label: str
     y_label: str
-    dynamics_label: str
-    dynamics_pred_label: str = ""
-    dynamics_err_label: str = ""
 
 
 def is_discrete(env, env_params) -> bool:
@@ -45,24 +41,10 @@ def num_actions(env, env_params) -> int | None:
     return None
 
 
-def policy_action_dim(env, env_params) -> int:
-    if is_discrete(env, env_params):
-        return env.action_space(env_params).n
-    return env.action_space(env_params).shape[0]
-
-
-def model_action_dim(env, env_params) -> int:
-    n = num_actions(env, env_params)
-    if n is not None:
-        return n
-    return env.action_space(env_params).shape[0]
-
-
 def get_env_config(env_name: str) -> EnvConfig:
     configs = {
         "Pendulum-v1": EnvConfig(
             name="Pendulum-v1",
-            dynamics_dim=2,
             delta_obs_labels=(
                 r"$\Delta \cos(\theta)$",
                 r"$\Delta \sin(\theta)$",
@@ -71,46 +53,30 @@ def get_env_config(env_name: str) -> EnvConfig:
             representative_actions=(-2.0, 0.0, 2.0),
             x_label=r"$\theta$",
             y_label=r"$\dot{\theta}$",
-            dynamics_label=r"$\Delta\dot{\theta}$",
-            dynamics_pred_label=r"$\widehat{\Delta\dot{\theta}}$",
-            dynamics_err_label=r"$|\Delta\dot{\theta} - \widehat{\Delta\dot{\theta}}|$",
         ),
         "MountainCar-v0": EnvConfig(
             name="MountainCar-v0",
-            dynamics_dim=1,
             delta_obs_labels=(r"$\Delta x$", r"$\Delta \dot{x}$"),
             representative_actions=(0.0, 1.0, 2.0),
             x_label=r"$x$",
             y_label=r"$\dot{x}$",
-            dynamics_label=r"$\Delta\dot{x}$",
-            dynamics_pred_label=r"$\widehat{\Delta\dot{x}}$",
-            dynamics_err_label=r"$|\Delta\dot{x} - \widehat{\Delta\dot{x}}|$",
         ),
         "NoisyMountainCar-v0": EnvConfig(
             name="NoisyMountainCar-v0",
-            dynamics_dim=1,
             delta_obs_labels=(r"$\Delta x$", r"$\Delta \dot{x}$", r"$\Delta n$"),
             representative_actions=(0.0, 1.0, 2.0, 3.0),
             x_label=r"$x$",
             y_label=r"$\dot{x}$",
-            dynamics_label=r"$\Delta\dot{x}$",
-            dynamics_pred_label=r"$\widehat{\Delta\dot{x}}$",
-            dynamics_err_label=r"$|\Delta\dot{x} - \widehat{\Delta\dot{x}}|$",
         ),
         "MountainCarContinuous-v0": EnvConfig(
             name="MountainCarContinuous-v0",
-            dynamics_dim=1,
             delta_obs_labels=(r"$\Delta x$", r"$\Delta \dot{x}$"),
             representative_actions=(-1.0, 0.0, 1.0),
             x_label=r"$x$",
             y_label=r"$\dot{x}$",
-            dynamics_label=r"$\Delta\dot{x}$",
-            dynamics_pred_label=r"$\widehat{\Delta\dot{x}}$",
-            dynamics_err_label=r"$|\Delta\dot{x} - \widehat{\Delta\dot{x}}|$",
         ),
         "CartPole-v1": EnvConfig(
             name="CartPole-v1",
-            dynamics_dim=3,
             delta_obs_labels=(
                 r"$\Delta x$",
                 r"$\Delta \dot{x}$",
@@ -120,13 +86,9 @@ def get_env_config(env_name: str) -> EnvConfig:
             representative_actions=(0.0, 1.0),
             x_label=r"$x$",
             y_label=r"$\theta$",
-            dynamics_label=r"$\Delta\dot{\theta}$",
-            dynamics_pred_label=r"$\widehat{\Delta\dot{\theta}}$",
-            dynamics_err_label=r"$|\Delta\dot{\theta} - \widehat{\Delta\dot{\theta}}|$",
         ),
         "Acrobot-v1": EnvConfig(
             name="Acrobot-v1",
-            dynamics_dim=5,
             delta_obs_labels=(
                 r"$\Delta \cos(\theta_1)$",
                 r"$\Delta \sin(\theta_1)$",
@@ -138,9 +100,6 @@ def get_env_config(env_name: str) -> EnvConfig:
             representative_actions=(0.0, 1.0, 2.0),
             x_label=r"$\theta_1$",
             y_label=r"$\theta_2$",
-            dynamics_label=r"$\Delta\dot{\theta}_2$",
-            dynamics_pred_label=r"$\widehat{\Delta\dot{\theta}_2}$",
-            dynamics_err_label=r"$|\Delta\dot{\theta}_2 - \widehat{\Delta\dot{\theta}_2}|$",
         ),
     }
     if env_name not in configs:
