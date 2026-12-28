@@ -17,12 +17,14 @@ rows with replacement) once and reshuffles it each epoch, as bnn.py does.
 """
 
 import itertools
+from functools import partial
 
 import jax
 import jax.numpy as jnp
 import optax
 from flax import nnx
 
+from batching import make_compacting_while
 from models.base import WorldModel, register_model
 
 
@@ -132,34 +134,56 @@ def _is_member(x):  # per-member weights/biases lead with num_nets; logvar bound
     return x.ndim >= 2
 
 
-def _train(model: PEModel, opt: PEOptState, dataset, pointer, rngs: nnx.Rngs, cfg: dict):
+def _start(model: PEModel, opt: PEOptState, dataset, pointer, rngs: nnx.Rngs, cfg: dict):
+    """One seed's fit up to the first epoch: ``(per_row, carry)`` for :func:`_epoch`."""
     model.update_stats(dataset, pointer)
-    graphdef, params, rest = nnx.split(model, nnx.Param, ...)
-    E, B = model.num_nets, cfg["BATCH_SIZE"]
-    wds = cfg["WEIGHT_DECAYS"]
-    N = dataset.obs.shape[0]
-    HM = min(cfg["MAX_HOLDOUT"], N)  # static holdout slots
-    n = jnp.asarray(pointer)
-    H = jnp.minimum((n * cfg["HOLDOUT_RATIO"]).astype(jnp.int32), HM)
+    _, params, rest = nnx.split(model, nnx.Param, ...)
+    E, N = model.num_nets, dataset.obs.shape[0]
+    n, H, n_train, _ = _split_sizes(N, pointer, cfg)
     perm = jnp.argsort(jnp.where(jnp.arange(N) < n, jax.random.uniform(rngs(), (N,)), 2.0))
-    hold_w = (jnp.arange(HM) < H).astype(jnp.float32)
-    n_train = jnp.maximum(n - H, 1)
-    steps_per_epoch = (n_train + B - 1) // B
     # per-member bootstrap of the training rows, drawn once (rows >= n_train unused)
     boot = jax.random.randint(rngs(), (E, N), 0, n_train)
     if not cfg.get("BOOTSTRAP", True):  # every member on the same rows (own shuffles)
         boot = jnp.broadcast_to(jnp.arange(N) % n_train, (E, N))
-    indep = cfg.get("INDEPENDENT_STOP", False)
+    since = jnp.zeros(E, jnp.int32) if cfg.get("INDEPENDENT_STOP", False) else jnp.int32(0)
+    data = (dataset.obs, dataset.action, dataset.info["final_observation"])
+    carry = (params, opt.opt_state.get_value(), params, jnp.full(E, 1e10, jnp.float32), since,
+             jnp.int32(0), rngs(), boot, jnp.zeros(()))
+    return (rest, perm, data), carry
+
+
+def _split_sizes(N: int, pointer, cfg: dict):
+    """Rows, holdout rows, training rows and minibatches per epoch at ``pointer`` rows."""
+    n = jnp.asarray(pointer)
+    H = jnp.minimum((n * cfg["HOLDOUT_RATIO"]).astype(jnp.int32), min(cfg["MAX_HOLDOUT"], N))
+    n_train = jnp.maximum(n - H, 1)
+    return n, H, n_train, (n_train + cfg["BATCH_SIZE"] - 1) // cfg["BATCH_SIZE"]
+
+
+def _running(carry, cfg: dict):
+    since, ep = carry[4], carry[5]
+    return (since <= cfg["MAX_EPOCHS_SINCE_UPDATE"]).any() & (ep < cfg["MAX_EPOCHS"])
+
+
+def _epoch(graphdef, pointer, per_row, carry, cfg: dict):
+    """One seed's epoch: a shuffled pass over the training rows, then the holdout."""
+    rest, perm, (obs_rows, act_rows, next_rows) = per_row
+    p, o, best_p, best, since, ep, key, boot, _ = carry
+    model = nnx.merge(graphdef, p, rest)
+    E, B, N = model.num_nets, cfg["BATCH_SIZE"], perm.shape[0]
+    HM = min(cfg["MAX_HOLDOUT"], N)  # static holdout slots
+    _, H, n_train, steps_per_epoch = _split_sizes(N, pointer, cfg)
+    hold_w = (jnp.arange(HM) < H).astype(jnp.float32)
     valid = jnp.arange(N) < n_train
+    indep = cfg.get("INDEPENDENT_STOP", False)
+    wds = cfg["WEIGHT_DECAYS"]
+    tx = optax.adam(cfg["LR"])
 
     def xy(idx):
-        obs, act = dataset.obs[idx], dataset.action[idx]
+        obs, act = obs_rows[idx], act_rows[idx]
         x = model.normalize_input(model.build_input(obs, act))
-        y = model.normalize_delta_obs(dataset.info["final_observation"][idx] - obs)
+        y = model.normalize_delta_obs(next_rows[idx] - obs)
         return x, y
-
-    xh, yh = xy(perm[:HM])
-    tx = optax.adam(cfg["LR"])
 
     def loss_fn(p, xb, yb):  # xb (E, B, in): member e on its own bootstrap rows
         m = nnx.merge(graphdef, p, rest)
@@ -171,45 +195,39 @@ def _train(model: PEModel, opt: PEOptState, dataset, pointer, rngs: nnx.Rngs, cf
 
     def holdout_mse(p):
         m = nnx.merge(graphdef, p, rest)
+        xh, yh = xy(perm[:HM])
         y = m.forward_members(jnp.broadcast_to(xh, (E,) + xh.shape))
         se = ((y[..., : model.obs_dim] - yh[None]) ** 2).mean(-1)
         return (se * hold_w).sum(-1) / jnp.maximum(hold_w.sum(), 1.0)
 
-    def epoch(carry):
-        p, o, best_p, best, since, ep, key, boot, _ = carry
-        key, k = jax.random.split(key)
-        active = since <= cfg["MAX_EPOCHS_SINCE_UPDATE"]  # (E,) if indep, else scalar
-        # shuffle each member's bootstrap rows (bnn.py shuffle_rows)
-        order = jnp.argsort(jnp.where(valid, jax.random.uniform(k, (E, N)), 2.0), axis=1)
-        boot = jnp.take_along_axis(boot, order, axis=1)
+    key, k = jax.random.split(key)
+    active = since <= cfg["MAX_EPOCHS_SINCE_UPDATE"]  # (E,) if indep, else scalar
+    # shuffle each member's bootstrap rows (bnn.py shuffle_rows)
+    order = jnp.argsort(jnp.where(valid, jax.random.uniform(k, (E, N)), 2.0), axis=1)
+    boot = jnp.take_along_axis(boot, order, axis=1)
 
-        def step(i, c):
-            p, o, _ = c
-            r = jax.lax.dynamic_slice_in_dim(boot, i * B, B, axis=1)  # (E, B)
-            xb, yb = xy(perm[H + r])
-            (_, nll), g = jax.value_and_grad(loss_fn, has_aux=True)(p, xb, yb)
-            upd, o = tx.update(g, o, p)
-            if indep:  # a member that has stopped keeps its weights
-                upd = jax.tree.map(lambda u, q: u * active.reshape((E,) + (1,) * (q.ndim - 1)).astype(u.dtype) if _is_member(q) else u, upd, p)
-            return optax.apply_updates(p, upd), o, nll
+    def step(i, c):
+        p, o, _ = c
+        r = jax.lax.dynamic_slice_in_dim(boot, i * B, B, axis=1)  # (E, B)
+        xb, yb = xy(perm[H + r])
+        (_, nll), g = jax.value_and_grad(loss_fn, has_aux=True)(p, xb, yb)
+        upd, o = tx.update(g, o, p)
+        if indep:  # a member that has stopped keeps its weights
+            upd = jax.tree.map(lambda u, q: u * active.reshape((E,) + (1,) * (q.ndim - 1)).astype(u.dtype) if _is_member(q) else u, upd, p)
+        return optax.apply_updates(p, upd), o, nll
 
-        p, o, tl = jax.lax.fori_loop(0, steps_per_epoch, step, (p, o, jnp.zeros(())))
-        mse = holdout_mse(p)
-        improved = (best - mse) / best > 0.01
-        keep = lambda q: improved.reshape((E,) + (1,) * (q.ndim - 1))
-        best_p = jax.tree.map(lambda b, q: jnp.where(keep(q), q, b) if _is_member(q) else q, best_p, p)
-        best = jnp.where(improved, mse, best)
-        since = jnp.where(improved, 0, since + 1) if indep else jnp.where(improved.any(), 0, since + 1)
-        return p, o, best_p, best, since, ep + 1, key, boot, tl
+    p, o, tl = jax.lax.fori_loop(0, steps_per_epoch, step, (p, o, jnp.zeros(())))
+    mse = holdout_mse(p)
+    improved = (best - mse) / best > 0.01
+    keep = lambda q: improved.reshape((E,) + (1,) * (q.ndim - 1))
+    best_p = jax.tree.map(lambda b, q: jnp.where(keep(q), q, b) if _is_member(q) else q, best_p, p)
+    best = jnp.where(improved, mse, best)
+    since = jnp.where(improved, 0, since + 1) if indep else jnp.where(improved.any(), 0, since + 1)
+    return p, o, best_p, best, since, ep + 1, key, boot, tl
 
-    def cond(carry):
-        since, ep = carry[4], carry[5]
-        return (since <= cfg["MAX_EPOCHS_SINCE_UPDATE"]).any() & (ep < cfg["MAX_EPOCHS"])
 
-    since0 = jnp.zeros(E, jnp.int32) if indep else jnp.int32(0)
-    init = (params, opt.opt_state.get_value(), params, jnp.full(E, 1e10), since0,
-            jnp.int32(0), rngs(), boot, jnp.zeros(()))
-    p, o, best_p, best, _, ep, _, _, tl = jax.lax.while_loop(cond, epoch, init)
+def _finish(model: PEModel, opt: PEOptState, carry):
+    p, o, best_p, best, _, ep, _, _, tl = carry
     # each member's best-holdout weights (bnn.py _set_state); bounds keep their last value
     p = jax.tree.map(lambda b, q: b if _is_member(q) else q, best_p, p)
     nnx.update(model, p)
@@ -244,12 +262,20 @@ def _make_batched_model(model_config, in_features, obs_dim, out_features, act_di
 
 def _make_batched_train_model(update_steps, minibatch_size, config):
     del update_steps, minibatch_size  # early stopping and config["BATCH_SIZE"] instead
-    batched = nnx.jit(nnx.vmap(
-        lambda m, o, d, ptr, r: _train(m, o, d, ptr, r, config), in_axes=(0, 0, 0, None, 0)
+    start = nnx.jit(nnx.vmap(
+        lambda m, o, d, ptr, r: _start(m, o, d, ptr, r, config), in_axes=(0, 0, 0, None, 0)
     ))
+    finish = nnx.jit(nnx.vmap(_finish))
+    fits = {}  # the compacting loop per model graph definition (one, in practice)
 
     def train_fn(model, train_state, dataset, pointer, rngs):
-        return batched(model, train_state, dataset, pointer, rngs)
+        per_row, carry = start(model, train_state, dataset, pointer, rngs)
+        graphdef = nnx.split(model, nnx.Param, ...)[0]
+        if graphdef not in fits:
+            fits[graphdef] = make_compacting_while(
+                partial(_running, cfg=config), partial(_epoch, graphdef, cfg=config)
+            )
+        return finish(model, train_state, fits[graphdef](pointer, per_row, carry))
 
     return train_fn
 

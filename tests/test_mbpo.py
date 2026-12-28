@@ -3,11 +3,11 @@
 import dataclasses
 
 import pytest
+from test_smoke import _all_scalars
 
 import main
 from config import Args, PEConfig, SACConfig
 from model_env import ModelEnvironment
-from test_smoke import _all_scalars
 
 SAC = SACConfig(
     hidden_dim=16,
