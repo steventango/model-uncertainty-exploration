@@ -10,19 +10,21 @@ from models import WorldModel
 from rnd import RND
 
 ResetSource = Literal["env", "buffer", "init"]
+BufferResetSource = Literal["buffer", "init"]
 
 
 def reset_weights(
     terminated: jnp.ndarray,
     truncated: jnp.ndarray,
     count: jnp.ndarray | int,
-    source: ResetSource,
+    source: BufferResetSource,
 ) -> jnp.ndarray:
     """Sampling weights over replay-buffer rows for a dataset-driven reset.
 
     ``terminated``/``truncated`` have shape ``(..., N)`` (any leading batch dims).
     ``count`` is the number of valid (filled) buffer entries. Returns weights of
-    the same shape, normalized along the last axis:
+    the same shape, normalized along the last axis (falling back to uniform over
+    ``N`` when no entries are valid so empty buffers cannot produce NaNs):
 
     - ``"buffer"``: uniform over all valid rows (MBPO branching from any state).
     - ``"init"``: uniform over episode-start rows — row 0 and any row whose
@@ -39,7 +41,10 @@ def reset_weights(
         w = (prev_done & valid).astype(jnp.float32)
     else:
         raise ValueError(f"source must be 'buffer' or 'init', got {source!r}")
-    return w / w.sum(axis=-1, keepdims=True)
+    total = w.sum(axis=-1, keepdims=True)
+    safe_total = jnp.where(total > 0, total, 1.0)
+    uniform = jnp.full_like(w, 1.0 / n)
+    return jnp.where(total > 0, w / safe_total, uniform)
 
 
 @struct.dataclass
@@ -260,7 +265,13 @@ class ModelEnvironment(environment.Environment[ModelEnvState, ModelEnvParams]):
         if self.reset_source == "env":
             obs, _ = self._real_env.reset_env(key_reset, params.env_params)
         else:
-            # "buffer" or "init": sample a buffer row by the supplied weights.
+            if params.init_obs is None or params.init_weights is None:
+                raise ValueError(
+                    f"reset_source={self.reset_source!r} requires "
+                    "params.init_obs and params.init_weights to be populated "
+                    "(compute weights via reset_weights(...) and pass "
+                    "params.replace(init_obs=..., init_weights=...))"
+                )
             idx = jax.random.choice(
                 key_idx, params.init_obs.shape[0], p=params.init_weights
             )
