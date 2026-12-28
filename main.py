@@ -576,6 +576,7 @@ def main(args: Args):
             n_offline=0 if offline is None else offline.obs.shape[0],
             env_name=args.env,
             model_eval_cfg=args.model_eval,
+            num_rollouts=num_rollouts,
         )
     elif args.model_free:
         agent = ModelFreeAgent(rollout_config, env, env_params, loggers, args.solver)

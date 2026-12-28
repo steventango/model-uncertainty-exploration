@@ -224,6 +224,11 @@ class SACConfig:
     # learner (sampled actions) collects the others. Episodes = explore_block rounds.
     explore_every: int = 1
     explore_block: int = 4
+    # Stop training the explore learner (and its model buffer) once it will not collect
+    # another episode in this run: with explore_every > 1 it is then half of SAC's cost
+    # and nothing the eval learner sees depends on it. Its sac_explore/* scalars end
+    # there, and its checkpoint and diagnostics keep its last trained weights.
+    freeze_idle_explore: bool = False
     # Restrict the bonus to these next-state dims (empty: all). HalfCheetah x-velocity: 8.
     bonus_dims: tuple[int, ...] = ()
     # Anchor the explore actor to the eval learner's mean action: TD3+BC-style

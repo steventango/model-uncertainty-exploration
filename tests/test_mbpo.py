@@ -2,10 +2,12 @@
 
 import dataclasses
 
+import numpy as np
 import pytest
 from test_smoke import _all_scalars
 
 import main
+from agents.mbpo import MBPOAgent
 from config import Args, PEConfig, SACConfig
 from model_env import ModelEnvironment
 
@@ -44,8 +46,10 @@ TINY = Args(
 )
 
 
-def run(log_dir, **sac):
-    args = dataclasses.replace(TINY, sac=dataclasses.replace(SAC, **sac))
+def run(log_dir, max_steps=TINY.max_steps, **sac):
+    args = dataclasses.replace(
+        TINY, max_steps=max_steps, sac=dataclasses.replace(SAC, **sac)
+    )
     main.main(dataclasses.replace(args, log_dir=str(log_dir)))
     return _all_scalars(log_dir)
 
@@ -70,3 +74,47 @@ def test_any_nonzero_beta_keeps_the_bonus(tmp_path, monkeypatch, beta, eval_beta
     args = dataclasses.replace(TINY, beta=beta, eval_beta=eval_beta, max_steps=50)
     main.main(dataclasses.replace(args, log_dir=str(tmp_path)))
     assert assigned == [True]
+
+
+def test_freezing_the_idle_explore_learner_keeps_the_rest(tmp_path):
+    """Equal up to float rounding (one learner per batch, not two, changes the matmul
+    kernels), so only the first rounds are compared: training amplifies rounding."""
+    full = run(tmp_path / "full", max_steps=150)
+    frozen = run(tmp_path / "frozen", max_steps=150, freeze_idle_explore=True)
+    for seed, tags in full.items():
+        explore = {tag for tag in tags if tag.startswith("sac_explore/")}
+        assert explore
+        assert set(frozen[seed]) == set(tags) - explore
+        for tag in set(tags) - explore:
+            np.testing.assert_allclose(
+                frozen[seed][tag], tags[tag], rtol=1e-3, atol=1e-4, err_msg=tag
+            )
+
+
+@pytest.mark.parametrize(
+    "every, block, done, rollouts, idle",
+    [
+        (1, 1, 5, 10, False),  # explore acts always
+        (1_000_000, 4, 3, 100, False),  # still in its first block
+        (1_000_000, 4, 4, 100, True),
+        (5, 1, 1, 6, False),  # acts again at update 5, the last rollout
+        (5, 1, 1, 5, True),
+        (5, 1, 5, 6, False),
+        (5, 1, 6, 10, True),
+        (3, 2, 2, 7, False),  # episode 3 = updates 6-7
+        (3, 2, 2, 6, True),
+    ],
+)
+def test_explore_learner_is_idle_only_after_its_last_episode(
+    every, block, done, rollouts, idle
+):
+    agent = object.__new__(MBPOAgent)
+    agent.cfg = SACConfig(
+        explore_every=every, explore_block=block, freeze_idle_explore=True
+    )
+    agent.num_rollouts, agent._online_updates = rollouts, done
+    assert agent._explore_is_idle() == idle
+    will_act = any((u // block) % every == 0 for u in range(done, rollouts))
+    assert will_act != idle
+    agent.cfg = dataclasses.replace(agent.cfg, freeze_idle_explore=False)
+    assert not agent._explore_is_idle()
