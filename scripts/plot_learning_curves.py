@@ -154,6 +154,14 @@ PLOTS: dict[str, PlotConfig] = {
         "ylabel": "Length Scale",
     },
 }
+# Brax runs log the same validation metrics on random-policy rollout states.
+PLOTS.update(
+    {
+        tag.replace("validation/", "validation_random_policy/"): cfg
+        for tag, cfg in PLOTS.items()
+        if tag.startswith("validation/")
+    }
+)
 
 
 @lru_cache
@@ -601,6 +609,8 @@ def main() -> None:
             "eval/mean_return",
             "validation/dynamics_mae",
             "validation/mean_uncertainty",
+            "validation_random_policy/dynamics_mae",
+            "validation_random_policy/mean_uncertainty",
         ),
         metavar="METRIC",
         help="TensorBoard scalar tags to plot (default: return and dynamics MAE)",

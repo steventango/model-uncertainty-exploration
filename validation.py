@@ -8,30 +8,56 @@ import plotting
 from env_config import get_env_config, sample_validation_batch
 
 
-def generate_brax_validation_data(env, env_params, num_val=1000):
-    """Generate validation data for brax envs by running rollout transitions.
+def generate_brax_validation_data(
+    env, env_params, num_val=1000, rollout_steps=500, num_rollouts=100
+):
+    """Generate validation data for brax envs from random-action rollouts.
+
+    Runs num_rollouts rollouts of rollout_steps steps (auto-resetting at episode
+    ends) and samples num_val / num_rollouts distinct transitions from each.
 
     Returns the same 5-tuple as generate_validation_data().
     """
-    rng = jax.random.PRNGKey(42)
-    all_keys = jax.random.split(rng, num_val * 3).reshape(num_val, 3, -1)
-    reset_keys, act_keys, step_keys = (
-        all_keys[:, 0, :],
-        all_keys[:, 1, :],
-        all_keys[:, 2, :],
+    assert num_val % num_rollouts == 0, "num_val must be a multiple of num_rollouts"
+    samples_per_rollout = num_val // num_rollouts
+    assert samples_per_rollout <= rollout_steps, (
+        "cannot sample more transitions per rollout than rollout_steps"
     )
+    init_keys = jax.random.split(jax.random.PRNGKey(37), (num_rollouts, 3))
 
-    def sample_transition(k_reset, k_act, k_step):
-        obs, state = env.reset(k_reset, env_params)
-        action = env.action_space(env_params).sample(k_act)
-        _, _, reward, terminated, _, info = env.step(k_step, state, action, env_params)
+    def scannable_transition(carry, _):
+        obs, state, rng = carry
+        act_key, step_key, next_key = jax.random.split(rng, 3)
+        action = env.action_space(env_params).sample(act_key)
+        next_obs, next_state, reward, terminated, _trunc, info = env.step(
+            step_key, state, action, env_params
+        )
+        # next_obs is post-reset at episode ends, so use the true final observation.
         delta_obs = info["final_observation"] - obs
-        return obs, action, delta_obs, reward, terminated.astype(jnp.float32)
+        return (next_obs, next_state, next_key), (
+            obs,
+            action,
+            delta_obs,
+            reward,
+            terminated.astype(jnp.float32),
+        )
 
-    val_obs, val_act, val_delta_obs, val_reward, val_terminated = jax.vmap(
-        sample_transition
-    )(reset_keys, act_keys, step_keys)
-    return val_obs, val_act, val_delta_obs, val_reward, val_terminated
+    def sample_from_random_rollout(keys):
+        first_key, reset_key, select_key = keys
+        first_obs, first_state = env.reset(reset_key, env_params)
+        _, transitions = jax.lax.scan(
+            scannable_transition,
+            (first_obs, first_state, first_key),
+            length=rollout_steps,
+        )
+        chosen = jax.random.choice(
+            select_key, rollout_steps, (samples_per_rollout,), replace=False
+        )
+        return jax.tree.map(lambda x: x[chosen], transitions)
+
+    # Each leaf is (num_rollouts, samples_per_rollout, ...); merge the first two axes.
+    samples = jax.vmap(sample_from_random_rollout)(init_keys)
+    return jax.tree.map(lambda x: x.reshape(num_val, *x.shape[2:]), samples)
 
 
 def generate_validation_data(env, env_params, env_name, num_val=1000):

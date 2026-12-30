@@ -131,30 +131,31 @@ class ExperimentLogger:
         mean_uncertainty,
         dyn_nll,
         dataset_size,
+        tag_prefix,
     ):
         self._writer.add_scalar(
-            "validation/dynamics_mae", float(dyn_mae), int(dataset_size)
+            f"{tag_prefix}/dynamics_mae", float(dyn_mae), int(dataset_size)
         )
         self._writer.add_scalar(
-            "validation/reward_mae", float(rew_mae), int(dataset_size)
+            f"{tag_prefix}/reward_mae", float(rew_mae), int(dataset_size)
         )
         self._writer.add_scalar(
-            "validation/termination_bce", float(term_bce), int(dataset_size)
+            f"{tag_prefix}/termination_bce", float(term_bce), int(dataset_size)
         )
         self._writer.add_scalar(
-            "validation/termination_f1", float(term_f1), int(dataset_size)
+            f"{tag_prefix}/termination_f1", float(term_f1), int(dataset_size)
         )
         self._writer.add_scalar(
-            "validation/mean_uncertainty", float(mean_uncertainty), int(dataset_size)
+            f"{tag_prefix}/mean_uncertainty", float(mean_uncertainty), int(dataset_size)
         )
         self._writer.add_scalar(
-            "validation/dynamics_nll", float(dyn_nll), int(dataset_size)
+            f"{tag_prefix}/dynamics_nll", float(dyn_nll), int(dataset_size)
         )
-        self._track_summary_metric("validation/dynamics_mae", dyn_mae)
-        self._track_summary_metric("validation/reward_mae", rew_mae)
-        self._track_summary_metric("validation/termination_bce", term_bce)
-        self._track_summary_metric("validation/termination_f1", term_f1)
-        self._track_summary_metric("validation/mean_uncertainty", mean_uncertainty)
+        self._track_summary_metric(f"{tag_prefix}/dynamics_mae", dyn_mae)
+        self._track_summary_metric(f"{tag_prefix}/reward_mae", rew_mae)
+        self._track_summary_metric(f"{tag_prefix}/termination_bce", term_bce)
+        self._track_summary_metric(f"{tag_prefix}/termination_f1", term_f1)
+        self._track_summary_metric(f"{tag_prefix}/mean_uncertainty", mean_uncertainty)
 
     def close(self):
         if self._hparams:
@@ -174,6 +175,7 @@ def log_validation(
     val_true_terminated,
     dataset_ptr,
     val_keys,
+    tag_prefix,
 ):
     dyn_mae, rew_mae, term_bce, term_f1, mean_uncertainty, dyn_nll = (
         batched_val_metrics(
@@ -195,6 +197,7 @@ def log_validation(
             mean_uncertainty[b],
             dyn_nll[b],
             dataset_ptr,
+            tag_prefix,
         )
 
 

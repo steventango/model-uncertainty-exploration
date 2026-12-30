@@ -80,6 +80,7 @@ class ModelBasedAgent:
         solver: str,
         rnd_config: RNDConfig | None = None,
         val_data: ValData | None = None,
+        val_tag_prefix: str = "validation",
         debug: tuple[Env, str, str] | None = None,  # base_env, env name, seed-0 dir
     ):
         self.model_name = model_name
@@ -98,6 +99,7 @@ class ModelBasedAgent:
         self.solver = solver
         self.rnd_config = rnd_config
         self.val_data = val_data
+        self.val_tag_prefix = val_tag_prefix
         self.debug = debug
         self._train_model = make_batched_train_model(
             model_name, model_config["UPDATE_STEPS"], model_config["MINIBATCH_SIZE"]
@@ -127,7 +129,13 @@ class ModelBasedAgent:
         )
         if self.val_data is not None:
             log_validation(
-                self.loggers, self._val_metrics, models, *self.val_data, 0, val_key
+                self.loggers,
+                self._val_metrics,
+                models,
+                *self.val_data,
+                0,
+                val_key,
+                self.val_tag_prefix,
             )
         rnd = rnd_optimizer = None
         if self.rnd_config is not None:
@@ -182,6 +190,7 @@ class ModelBasedAgent:
                 *self.val_data,
                 step,
                 val_keys,
+                self.val_tag_prefix,
             )
             log_time(self.loggers, "time/validation_s", t0, step)
 

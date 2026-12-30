@@ -241,6 +241,7 @@ def main(args: Args):
         log_prefix = f"plant_{args.dataset.replace('/', '_')}"
         hparams_run = {"num_rollouts": 1, "N_train": N, "action_dim": action_dim}
         val_data = None
+        val_tag_prefix = "validation"
         debug = False
         discrete_obs = False
 
@@ -292,10 +293,13 @@ def main(args: Args):
                 )
         env = _wrap_env(base_env, discrete)
 
+        val_tag_prefix = "validation"
         if is_brax:
             val_data = validation.generate_brax_validation_data(
                 base_env, single_env_params
             )
+            # Named after the distribution the validation states are drawn from.
+            val_tag_prefix = "validation_random_policy"
         elif args.env.startswith("DeepSea-"):
             val_data = None
         else:
@@ -431,6 +435,7 @@ def main(args: Args):
             solver=args.solver,
             rnd_config=rnd_config,
             val_data=val_data,
+            val_tag_prefix=val_tag_prefix,
             debug=(base_env, args.env, seed_dirs[0]) if debug else None,
         )
 
