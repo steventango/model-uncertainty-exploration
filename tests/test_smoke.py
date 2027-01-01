@@ -13,7 +13,15 @@ import pytest
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
 import main
-from config import Args, BLRConfig, ENNConfig, PPOConfig, RNDConfig
+from config import (
+    Args,
+    BLRConfig,
+    ENNConfig,
+    OpaxConfig,
+    OpaxSACConfig,
+    PPOConfig,
+    RNDConfig,
+)
 from offline_data import AREA_INDEX
 from ppo import Transition
 
@@ -29,6 +37,18 @@ TINY_PPO = PPOConfig(
 )
 TINY_ENN = ENNConfig(update_steps=10, hidden_dim=16)
 TINY_BLR = BLRConfig(num_samples=4)
+TINY_OPAX = OpaxConfig(
+    num_samples=16,
+    num_elites=4,
+    horizon=5,
+    num_steps=2,
+    n_particles=2,
+    num_ensembles=2,
+    hidden_dim=16,
+    max_model_train_steps=5,
+    model_batch_size=32,
+    eval_envs=2,
+)
 
 
 GPU_CASES = {"pendulum-every-tenth"}
@@ -106,7 +126,7 @@ CASES = {
     ),
     "model-free-cartpole": Args(
         env="CartPole-v1",
-        model_free=True,
+        agent="model-free",
         max_steps=100,
         steps_per_rollout=50,
         ppo=TINY_PPO,
@@ -124,7 +144,7 @@ CASES = {
     ),
     "model-free-deepsea": Args(
         env="DeepSea-5",
-        model_free=True,
+        agent="model-free",
         num_seeds=2,
         max_steps=50,
         steps_per_rollout=10,
@@ -136,6 +156,61 @@ CASES = {
         steps_per_rollout=50,
         ppo=TINY_PPO,
         model=TINY_ENN,
+    ),
+    "brax-reacher-oracle-reward": Args(
+        env="reacher",
+        oracle_reward=True,
+        episode_length=20,
+        max_steps=80,
+        steps_per_rollout=40,
+        ppo=TINY_PPO,
+        model=TINY_ENN,
+    ),
+    "opax-sac-brax-reacher": Args(
+        env="reacher",
+        agent="opax",
+        episode_length=20,
+        max_steps=80,
+        steps_per_rollout=40,
+        opax=dataclasses.replace(
+            TINY_OPAX,
+            planner="sac",
+            reset_model=False,
+            sac=OpaxSACConfig(
+                horizon=2,
+                steps_per_model_update=2,
+                train_steps=2,
+                initial_states_per_update=20,
+                batch_size=8,
+                actor_features=(16, 16),
+                critic_features=(16, 16),
+                reset_actor_params=True,
+            ),
+        ),
+    ),
+    "opax-icem-brax-terminating": Args(
+        env="inverted_double_pendulum",
+        agent="opax",
+        episode_length=50,
+        max_steps=80,
+        steps_per_rollout=40,
+        opax=dataclasses.replace(TINY_OPAX, reset_model=False, eval_envs=1),
+    ),
+    "opax-icem-pendulum": Args(
+        env="Pendulum-v1",
+        agent="opax",
+        max_steps=40,
+        steps_per_rollout=20,
+        opax=TINY_OPAX,
+    ),
+    # Discrete actions: ActionCodec snaps continuous plans to one bin per action.
+    "opax-icem-cartpole-2seeds": Args(
+        env="CartPole-v1",
+        agent="opax",
+        num_seeds=2,
+        max_steps=40,
+        steps_per_rollout=20,
+        opax=TINY_OPAX,
     ),
     "pendulum-every-tenth": Args(
         env="Pendulum-v1", num_seeds=2, steps_per_rollout=20, max_steps=200
@@ -176,14 +251,18 @@ def _check_golden(name, actual):
     chex.assert_trees_all_close(actual, expected)
 
 
-def _check_outputs(log_dir, *, model):
+def _check_outputs(log_dir, *, model, opax=False):
     scalars = _all_scalars(log_dir)
     assert scalars
     for seed, tags in scalars.items():
         ckpt = log_dir / seed / "checkpoint"
-        assert (ckpt / "ppo_explore" / "network").is_dir()
-        assert (ckpt / "ppo_eval" / "network").is_dir()
-        assert (ckpt / "model").is_dir() == model
+        if opax:
+            assert (ckpt / "opax_model" / "params").is_dir()
+            assert (ckpt / "opax_model" / "props").is_dir()
+        else:
+            assert (ckpt / "ppo_explore" / "network").is_dir()
+            assert (ckpt / "ppo_eval" / "network").is_dir()
+            assert (ckpt / "model").is_dir() == model
         assert all(math.isfinite(v) for points in tags.values() for _, v in points)
     return scalars
 
@@ -199,7 +278,9 @@ def test_online(tmp_path, case):
     args = CASES[case]
     main.main(dataclasses.replace(args, log_dir=str(tmp_path)))
     assert jax.default_backend() == ("gpu" if case in GPU_CASES else "cpu")
-    scalars = _check_outputs(tmp_path, model=not args.model_free)
+    scalars = _check_outputs(
+        tmp_path, model=args.agent == "model-based", opax=args.agent == "opax"
+    )
     assert len(scalars) == args.num_seeds
     assert all("eval/mean_return" in tags for tags in scalars.values())
     _check_golden(case, scalars)

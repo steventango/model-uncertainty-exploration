@@ -28,6 +28,8 @@ class PendulumWrapper(StateReconstructionWrapper):
 
 
 class MountainCarWrapper(StateReconstructionWrapper):
+    constant_reward = True
+
     def get_state(self, obs, last_action, time, next_obs=None, params=None):
         from gymnax.environments.classic_control.mountain_car import EnvState
 
@@ -38,6 +40,8 @@ class MountainCarWrapper(StateReconstructionWrapper):
 
 
 class NoisyMountainCarWrapper(StateReconstructionWrapper):
+    constant_reward = True
+
     def get_state(self, obs, last_action, time, next_obs=None, params=None):
         from noisy_mountain_car import EnvState
 
@@ -103,6 +107,8 @@ class BraxStateReconstructionWrapper(StateReconstructionWrapper):
 
 class InvertedPendulumBraxWrapper(BraxStateReconstructionWrapper):
     """obs = [cart_pos, pole_angle, cart_vel, pole_ang_vel]"""
+
+    constant_reward = True
 
     def obs_to_reward_terminated(self, obs, action, next_obs, params):
         terminated = jnp.abs(next_obs[1]) > 0.2

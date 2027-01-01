@@ -53,6 +53,25 @@ def generate_validation_data(env, env_params, env_name, num_val=1000):
     return val_obs, val_act, val_true_delta_obs, val_true_reward, val_true_terminated
 
 
+def generate_opax_uncertainty_points(env, env_params, env_name):
+    """(obs, action) points for OPAX's validation uncertainty, uniform as the original.
+
+    Maxima depend on the ranges and the count, so both follow its experiments: Pendulum
+    uses 10,000 points with speeds in [-1, 1] only (its CustomPendulumEnv.sample_obs),
+    MountainCarContinuous 4,096 over the full range. Other envs, which it never ran,
+    are treated like the latter. The original redraws the points at every update; ours
+    stay fixed, so the curve only moves with the model.
+    """
+    num_points = 4096
+    if env_name == "Pendulum-v1":
+        num_points = 10_000
+        env_params = env_params.replace(max_speed=1.0)  # only bounds the samples here
+    _, obs, _, _, act = sample_validation_batch(
+        jax.random.PRNGKey(43), env, env_params, env_name, num_points
+    )
+    return obs, act
+
+
 def _model_inputs(model, obs, action):
     return model.normalize_input(model.build_input(obs, action))
 

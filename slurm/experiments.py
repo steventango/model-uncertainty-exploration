@@ -393,6 +393,219 @@ classic_plan_every_cheap_model_long_variants = Experiment(
     ),
 )
 
+# compare OPAX and MUE on experiments where OPAX uses iCem
+# plus cartpole and acrobot where OPAX did not run originally
+classic_opaxicem_mue_comparison = Experiment(
+    name="classic_opaxicem_mue_comparison",
+    configs=(
+        *sweep(
+            env=("CartPole-v1", "Pendulum-v1", "Acrobot-v1"),
+            label="opax_icem",
+            agent="opax",
+            opax__eval_envs=1,
+            max_steps=5000,
+        ),
+        *sweep(
+            env=("CartPole-v1", "Pendulum-v1", "Acrobot-v1"),
+            label="mue",
+            bonus="eig",
+            agent="model-based",
+            max_steps=5000,
+        ),
+    ),
+    time_limit="23:59:59",
+    vram_gb=40,
+    description="Comparison of OPAX and MUE on OPAX' iCEM classic environments. No hyper sweep",
+)
+
+# compare OPAX and MUE on experiments where OPAX uses SAC (continuous mountain car)
+# plus discrete MC, cartpole and acrobot where OPAX did not run originally
+classic_opaxsac_mue_comparison = Experiment(
+    name="classic_opaxsac_mue_comparison",
+    configs=(
+        *sweep(
+            env=("MountainCar-v0", "MountainCarContinuous-v0"),
+            label="opax_sac",
+            agent="opax",
+            opax__planner="sac",
+            opax__num_ensembles=5,
+            opax__hidden_dim=128,
+            steps_per_rollout=200,  # plan every 200 steps like the original
+            max_steps=5000,
+        ),
+        *sweep(
+            env=("CartPole-v1", "Acrobot-v1"),
+            label="opax_sac",
+            agent="opax",
+            opax__planner="sac",
+            max_steps=5000,
+        ),
+        *sweep(
+            env=("MountainCar-v0", "MountainCarContinuous-v0"),
+            label="mue",
+            bonus="eig",
+            agent="model-based",
+            steps_per_rollout=200,
+            max_steps=5000,
+        ),
+        *sweep(
+            env=(
+                "CartPole-v1",
+                "Acrobot-v1",
+            ),
+            label="mue",
+            bonus="eig",
+            agent="model-based",
+            max_steps=5000,
+        ),
+    ),
+    time_limit="2:59:59",
+    description="Comparison of OPAX and MUE on OPAX' SAC classic environments. No hyper sweep",
+)
+
+classic_opax = Experiment(
+    name="classic_opax",
+    configs=sweep(
+        env=CLASSIC_ENVS,
+        label="opax_h20",
+        agent="opax",
+        opax__horizon=20,
+    ),
+    description=(
+        "OPAX baseline (iCEM MPC, optimistic active exploration), horizon 20; "
+        "alpha/beta/mode/bonus do not apply to OPAX"
+    ),
+)
+
+# OPAX settings are the original's reacher ones (reacher_exp/hyperparams.yaml and
+# active_exploration_reacher.py); only the run is shorter (original: 100k steps).
+# SAC trains only once the buffer exceeds initial_states_per_update, so the policy
+# is untrained for the first 3 of the 10 rollouts.
+brax_reacher_opax_mue_comparison = Experiment(
+    name="brax_reacher_opax_mue_comparison",
+    configs=(
+        *sweep(
+            env="reacher",
+            label="opax_sac",
+            agent="opax",
+            episode_length=50,
+            steps_per_rollout=1000,
+            max_steps=10_000,
+            opax__planner="sac",
+            opax__num_ensembles=5,
+            opax__hidden_dim=256,
+            opax__num_layers=2,
+            opax__model_lr=1e-3,
+            opax__model_batch_size=64,
+            opax__model_epochs=50,
+            opax__max_model_train_steps=6000,
+            opax__reset_model=False,
+            # sweep() only expands the first "__", so nested fields keep their dot;
+            # network sizes are wrapped in a tuple so they are not swept over.
+            **{
+                "opax__sac.horizon": 10,
+                "opax__sac.steps_per_model_update": 350,
+                "opax__sac.train_steps": 500,
+                "opax__sac.batch_size": 64,
+                "opax__sac.initial_states_per_update": 2000,
+                "opax__sac.actor_features": ((250, 250),),
+                "opax__sac.critic_features": ((250, 250),),
+                "opax__sac.reset_actor_params": True,
+                "opax__sac.reset_optimizer_params_for": 5,
+            },
+        ),
+        *sweep(
+            env="reacher",
+            label="mue",
+            bonus="eig",
+            agent="model-based",
+            oracle_reward=True,
+            episode_length=50,
+            steps_per_rollout=1000,
+            max_steps=10_000,
+            # Same total model gradient steps over the run as OPAX (~40k).
+            model__update_steps=4000,
+        ),
+    ),
+    time_limit="23:59:59",
+    vram_gb=40,
+    description="Comparison of OPAX (SAC) and MUE on Brax reacher, 10k steps. No hyper sweep",
+)
+
+# OPAX settings the original shares between its half_cheetah_exp and swimmer_exp.
+_OPAX_ICEM_BRAX = {
+    "label": "opax_icem",
+    "agent": "opax",
+    "steps_per_rollout": 100,
+    "max_steps": 5000,
+    "eval_every": 500,
+    "opax__planner": "icem",
+    "opax__num_steps": 5,
+    "opax__n_particles": 10,
+    "opax__num_ensembles": 5,
+    "opax__hidden_dim": 256,
+    "opax__num_layers": 4,
+    "opax__model_lr": 5e-5,
+    "opax__model_batch_size": 64,
+    "opax__model_epochs": 50,
+    "opax__max_model_train_steps": 7500,
+    "opax__reset_model": False,
+    "opax__eval_envs": 1,
+}
+
+# opax defaults for (dm_control) halfcheetah.
+# good starting points for the other envs
+_OPAX_ICEM_HALFCHEETAH = {
+    "opax__num_samples": 200,
+    "opax__num_elites": 20,
+    "opax__horizon": 10,
+}
+
+# Schedule of mujoco_h160 (plan every 100 steps of the 1000-step episode, 5 episodes).
+# eval_every keeps OPAX, which plans at every eval step, from evaluating 50 times.
+# The original OPAX has no inverted pendulums; they use its halfcheetah settings.
+brax_opax_mue_comparison = Experiment(
+    name="brax_opax_mue_comparison",
+    configs=(
+        *sweep(
+            env="swimmer",
+            **_OPAX_ICEM_BRAX,
+            opax__num_samples=250,
+            opax__num_elites=25,
+            opax__horizon=15,
+            opax__deterministic_env=False,
+        ),
+        *sweep(
+            env=("inverted_pendulum", "inverted_double_pendulum", "halfcheetah"),
+            **_OPAX_ICEM_BRAX,
+            **_OPAX_ICEM_HALFCHEETAH,
+        ),
+        *sweep(
+            env=(
+                "halfcheetah",
+                "swimmer",
+                "inverted_pendulum",
+                "inverted_double_pendulum",
+            ),
+            label="mue",
+            bonus="eig",
+            agent="model-based",
+            oracle_reward=True,
+            steps_per_rollout=100,
+            max_steps=5000,
+            eval_every=500,
+            # Same total model gradient steps over the run as OPAX (~100k).
+            model__update_steps=2000,
+        ),
+    ),
+    time_limit="11:59:59",
+    vram_gb=40,
+    description=(
+        "Comparison of OPAX (iCEM) and MUE on Brax; plan every 100 steps of the "
+        "1000-step episode, 5 episodes. No hyper sweep"
+    ),
+)
+
 # test experiment for launcher equivalence
 small_experiment = Experiment(
     name="small_experiment",
@@ -448,6 +661,11 @@ EXPERIMENTS: dict[str, Experiment] = {
         classic_plan_every_cheap_ppo_ent,
         classic_plan_every_cheap_model_long,
         classic_plan_every_cheap_model_long_variants,
+        classic_opax,
+        classic_opaxicem_mue_comparison,
+        classic_opaxsac_mue_comparison,
+        brax_reacher_opax_mue_comparison,
+        brax_opax_mue_comparison,
         small_experiment,
     )
 }

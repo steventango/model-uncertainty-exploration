@@ -30,6 +30,11 @@ class GymnaxWrapper:
 class StateReconstructionWrapper(GymnaxWrapper):
     """Base class for env-specific invert get_obs wrappers."""
 
+    # True where the reward is constant, so only the episode ending tells good plans
+    # from bad. Read only by OPAX (agents/opax_agent.py:OracleReward), whose planners
+    # ignore termination; the rewards returned below are the env's own.
+    constant_reward = False
+
     def get_state(self, obs, last_action, time, next_obs=None, params=None):
         raise NotImplementedError
 

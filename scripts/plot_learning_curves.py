@@ -139,6 +139,10 @@ PLOTS: dict[str, PlotConfig] = {
         "ylabel": "Uncertainty",
         "yscale": "log",
     },
+    "opax/validation_eps_std_max": {
+        "value_col": "validation_eps_std_max",
+        "ylabel": "Max Epistemic Uncertainty",
+    },
     "time/model_train": {
         "value_col": "model_train",
         "ylabel": "Model Train Time (s)",
